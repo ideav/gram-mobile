@@ -3,6 +3,7 @@ import React, { useEffect } from "react";
 import {
   ActivityIndicator,
   BackHandler,
+  Linking,
   Platform,
   StyleSheet,
   Text,
@@ -10,7 +11,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import WebView from "react-native-webview";
-import APP_LINK from "../../config/Links";
+import APP_LINK, { externalUrlToOpen } from "../../config/Links";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 
 // Свайп сверху вниз = перезагрузка страницы, как в браузере.
@@ -187,6 +188,15 @@ const ViewScreen = ({ route, navigation }) => {
       }}
       onError={(e) => {
         setRefreshing(false);
+      }}
+      // Домены приложения — внутри WebView, остальное — системный браузер (#11)
+      onShouldStartLoadWithRequest={(req) => {
+        const external = externalUrlToOpen(req.url);
+        if (external) {
+          Linking.openURL(external).catch(() => {});
+          return false;
+        }
+        return true;
       }}
       setSupportMultipleWindows={false}
       allowsFullscreenVideo

@@ -27,6 +27,7 @@
           <category android:name="android.intent.category.BROWSABLE" />
           <data android:scheme="https" />
           <data android:host="ideav.ru" />
+          <data android:host="ai.ideav.online" />
         </intent-filter>
       </activity>
     </application>
