@@ -119,12 +119,15 @@ android {
     }
     buildTypes {
         debug {
-            signingConfig signingConfigs.release
+            signingConfig signingConfigs.debug
         }
         release {
-            // Caution! In production, you need to generate your own keystore file.
-            // see https://reactnative.dev/docs/signed-apk-android.
-            signingConfig signingConfigs.debug
+            // Свой upload keystore подключается через свойства
+            // INTEGRAM_MOBILE_UPLOAD_* (см. signingConfigs.release);
+            // без них — debug-ключ, чтобы CI-артефакт собирался как раньше.
+            // hasProperty, а не findByName: объект release-конфига существует
+            // всегда, даже без свойств — fallback по нему не срабатывает.
+            signingConfig project.hasProperty('INTEGRAM_MOBILE_UPLOAD_STORE_FILE') ? signingConfigs.release : signingConfigs.debug
             minifyEnabled enableProguardInReleaseBuilds
             proguardFiles getDefaultProguardFile("proguard-android.txt"), "proguard-rules.pro"
         }
