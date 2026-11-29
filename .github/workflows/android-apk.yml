@@ -3,11 +3,10 @@ name: Android APK
 # Собирает установочный APK и выкладывает его артефактом на странице запуска
 # (Actions -> Android APK -> выбрать запуск -> Artifacts).
 #
-# Подпись: release-сборка подписывается закоммиченным android/app/debug.keystore
-# (buildTypes.release -> signingConfigs.debug), поэтому APK ставится на любое
-# устройство и отпечаток подписи стабилен от сборки к сборке. assembleDebug не
-# собирается: buildTypes.debug указывает на release-конфиг, у которого без
-# свойства INTEGRAM_MOBILE_UPLOAD_STORE_FILE нет store-файла.
+# Подпись: release-сборка подписывается закоммиченным android/app/debug.keystore,
+# пока не задан upload keystore (свойства INTEGRAM_MOBILE_UPLOAD_*); отпечаток
+# подписи стабилен от сборки к сборке, APK ставится на любое устройство.
+# assembleDebug подписывается тем же debug-ключом (buildTypes починены в #19).
 #
 # Отпечаток SHA-256 из шага «Keystore fingerprint» должен совпадать с
 # отпечатком в src/config/assetlinks.json — иначе диплинки не пройдут
@@ -51,6 +50,20 @@ jobs:
       # ниже. Оба попадают в APK и в штамп сборки в приложении (issue #6).
       - name: Stamp build date
         run: echo "BUILD_DATE=$(date -u +%Y%m%d.%H%Mz)" >> "$GITHUB_ENV"
+
+      # FCM (#13): конфиг Firebase из секрета, в репо его нет. Файл нужен
+      # google-services-плагину, применяемому только при его наличии
+      # (android/app/build.gradle); без секрета собираем без FCM.
+      - name: google-services.json
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          if [ -n "$GOOGLE_SERVICES_JSON" ]; then
+            printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+            echo "конфиг Firebase записан"
+          else
+            echo "нет секрета GOOGLE_SERVICES_JSON — сборка без FCM"
+          fi
 
       - name: Build release APK
         env:
