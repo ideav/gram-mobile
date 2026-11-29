@@ -9,5 +9,6 @@ module.exports = {
   // (__mocks__/react-native-keychain.js); real-пакет нужен только сборке.
   moduleNameMapper: {
     '^react-native-keychain$': '<rootDir>/__mocks__/react-native-keychain.js',
+    '^@react-native-firebase/messaging$': '<rootDir>/__mocks__/react-native-firebase-messaging.js',
   },
 };

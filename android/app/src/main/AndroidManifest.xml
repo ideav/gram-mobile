@@ -3,6 +3,8 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Голосовой ввод страниц через мост GramNative (issue #23). -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- Пуш-уведомления: Android 13+ требует явного runtime-запроса (#13) -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
 
     <!-- Android 11+: без этого SpeechRecognizer.isRecognitionAvailable() не видит службу распознавания. -->
     <queries>

@@ -22,6 +22,7 @@ import PinSetupSheet from "../../pin/PinSetupSheet";
 import * as pinStorage from "../../pin/pinStorage";
 import { registerFailure, shouldLock, isLoginUrl, DEFAULT_THRESHOLD_MIN } from "../../pin/gate";
 import { initScript, parseRequest, eventScript } from "../../native/bridge";
+import * as push from "../../push/push";
 
 // Нативный мост (issue #23): распознавание речи для страниц — только Android, где
 // WebView не даёт странице Web Speech API. Модуль — android/.../GramNativeModule.kt.
@@ -183,6 +184,16 @@ const ViewScreen = ({ route, navigation }) => {
     });
     return () => sub.remove();
   }, [pinOn, thresholdMin, lock]);
+
+  // Пуш-уведомления (#13): разрешение, регистрация токена (сервер — crm#5797),
+  // тап по пушу открывает страницу из payload.
+  React.useEffect(() => {
+    let cleanup = () => {};
+    (async () => {
+      cleanup = await push.initializePush((url) => setCurrentUrl({ uri: url }));
+    })();
+    return () => cleanup();
+  }, []);
 
   const verifyPin = React.useCallback(async (pin) => {
     // попытка засчитывается до проверки и хранится на диске (лимит переживает перезапуск)

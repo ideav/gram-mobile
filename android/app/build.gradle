@@ -1,6 +1,21 @@
 apply plugin: "com.android.application"
 apply plugin: "org.jetbrains.kotlin.android"
 apply plugin: "com.facebook.react"
+// FCM (#13): google-services.json пишется CI из секрета GOOGLE_SERVICES_JSON;
+// локально файла нет — плагин не применяем, сборка без пушей собирается как раньше.
+if (file('google-services.json').exists()) {
+    apply plugin: "com.google.gms.google-services"
+}
+// google-services.json выписан на com.integram.mobile, а flavor contacts
+// имеет другой applicationId — задача плагина для него не найдёт client
+// («No matching client found»). Отключаем её; Firebase в «Знакомствах»
+// выключен и на этапе рантайма (firebase_auto_init_enabled=false
+// в src/contacts/AndroidManifest.xml), RNFB-вызовы в коде в try/catch (#13).
+tasks.whenTaskAdded { task ->
+    if (task.name.startsWith('processContacts') && task.name.endsWith('GoogleServices')) {
+        task.enabled = false
+    }
+}
 
 /**
  * This is the configuration block to customize your React Native Android app.
