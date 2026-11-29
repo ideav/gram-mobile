@@ -1,14 +1,19 @@
+import { NativeModules } from 'react-native';
+
 // Домены приложения (#11, универсальное приложение для ideav.ru и ai.ideav.online).
 // WebView грузит только их; остальные ссылки открываются в системном браузере.
 // Хосты должны совпадать с:
 //  - prefixes в App.tsx (deep links),
-//  - <data android:host="…"> в android/app/src/main/AndroidManifest.xml (App Links),
+//  - <data android:host="…"> в android/app/src/integram/AndroidManifest.xml (App Links основного приложения),
 //  - assetlinks.json, выложенным на каждом домене (серверная выкладка;
 //    файл один на все домены: пакет и отпечатки подписи общие).
 const APP_DOMAINS = ['ideav.ru', 'ai.ideav.online'];
 
 const LINKS = APP_DOMAINS.map((host) => ({ title: host, url: `https://${host}` }));
-const APP_LINK = 'https://ideav.ru';
+// Стартовый адрес — свой у каждого приложения из одного кода (productFlavors в
+// android/app/build.gradle, issue #23): «Интеграм» — https://ideav.ru, «Знакомства» —
+// органайзер базы contacts. Без нативного модуля (iOS, тесты) — https://ideav.ru.
+const APP_LINK = (NativeModules.GramNative && NativeModules.GramNative.startUrl) || 'https://ideav.ru';
 
 // Хост URL относится к доменам приложения (включая их поддомены).
 const isAppUrl = (url) => {

@@ -22,6 +22,7 @@ react {
     //   skip the bundling of the JS bundle and the assets. By default is just 'debug'.
     //   If you add flavors like lite, prod, etc. you'll have to list your debuggableVariants.
     // debuggableVariants = ["liteDebug", "prodDebug"]
+    debuggableVariants = ["integramDebug", "contactsDebug"]
 
     /* Bundling */
     //   A list containing the node command and its flags. Default is just 'node'.
@@ -99,6 +100,29 @@ android {
             setProperty("archivesBaseName", applicationName)
         } else {
             setProperty("archivesBaseName", applicationName + "-" + versionName + "." + versionCode + "-" + formattedDate)
+        }
+    }
+    buildFeatures {
+        buildConfig true
+    }
+    // Два приложения из одного кода (issue #23): основное «Интеграм» и отдельное
+    // «Знакомства» — органайзер базы contacts, на котором проверяются новые функции
+    // мобильного (голосовой ввод через мост, очередь без сети). Свой applicationId —
+    // ставятся рядом и не делят ни сессию, ни lastUrl. Стартовый адрес читает
+    // src/config/Links.ts из NativeModules.GramNative.startUrl.
+    flavorDimensions "app"
+    productFlavors {
+        integram {
+            dimension "app"
+            applicationId "com.integram.mobile"
+            resValue "string", "app_name", "Интеграм"
+            buildConfigField "String", "START_URL", "\"https://ideav.ru\""
+        }
+        contacts {
+            dimension "app"
+            applicationId "com.integram.contacts"
+            resValue "string", "app_name", "Знакомства"
+            buildConfigField "String", "START_URL", "\"https://ideav.ru/contacts/organizer\""
         }
     }
     signingConfigs {

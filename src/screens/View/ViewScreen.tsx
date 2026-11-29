@@ -4,6 +4,9 @@ import {
   ActivityIndicator,
   BackHandler,
   Linking,
+  NativeEventEmitter,
+  NativeModules,
+  PermissionsAndroid,
   Platform,
   StyleSheet,
   Text,
@@ -13,6 +16,13 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import WebView from "react-native-webview";
 import APP_LINK, { externalUrlToOpen } from "../../config/Links";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import { initScript, parseRequest, eventScript } from "../../native/bridge";
+
+// Нативный мост (issue #23): распознавание речи для страниц — только Android, где
+// WebView не даёт странице Web Speech API. Модуль — android/.../GramNativeModule.kt.
+const GramNative = Platform.OS === 'android' ? NativeModules.GramNative : null;
+const CAPS = GramNative && GramNative.speech ? ['speech'] : [];
+const INIT_JS = initScript(CAPS);
 
 // Свайп сверху вниз = перезагрузка страницы, как в браузере.
 // На iOS это умеет сам WebView (проп pullToRefreshEnabled). На Android такого
@@ -149,11 +159,42 @@ const ViewScreen = ({ route, navigation }) => {
     webViewRef.current?.reload();
   }, []);
 
-  const onMessage = React.useCallback((e) => {
-    if (e.nativeEvent.data === '__pullToRefresh') {
-      reload();
+  const toPage = React.useCallback((detail) => {
+    webViewRef.current?.injectJavaScript(eventScript(detail));
+  }, []);
+
+  useEffect(() => {
+    if (!GramNative) return;
+    const sub = new NativeEventEmitter(GramNative).addListener('GramSpeech', toPage);
+    return () => { sub.remove(); GramNative.stopSpeech(); };
+  }, [toPage]);
+
+  const startSpeech = React.useCallback(async (lang) => {
+    if (!GramNative || !GramNative.speech) {
+      toPage({ type: 'speech.error', message: 'распознавание речи недоступно' });
+      toPage({ type: 'speech.end' });
+      return;
     }
-  }, [reload]);
+    const granted = await PermissionsAndroid.request(PermissionsAndroid.PERMISSIONS.RECORD_AUDIO);
+    if (granted !== PermissionsAndroid.RESULTS.GRANTED) {
+      toPage({ type: 'speech.error', message: 'нет доступа к микрофону' });
+      toPage({ type: 'speech.end' });
+      return;
+    }
+    GramNative.startSpeech(lang);
+  }, [toPage]);
+
+  const onMessage = React.useCallback((e) => {
+    const data = e.nativeEvent.data;
+    if (data === '__pullToRefresh') {
+      reload();
+      return;
+    }
+    const req = parseRequest(data);
+    if (!req) return;
+    if (req.type === 'speech.start') startSpeech(req.lang);
+    else if (req.type === 'speech.stop') GramNative?.stopSpeech();
+  }, [reload, startSpeech]);
 
   const webView = (
     <WebView
@@ -168,7 +209,7 @@ const ViewScreen = ({ route, navigation }) => {
         setCurrentUrl({ uri: e.url });
         await AsyncStorage.setItem('lastUrl', e.url);
       }}
-      injectedJavaScriptBeforeContentLoaded="document.isMobileApp = true;"
+      injectedJavaScriptBeforeContentLoaded={INIT_JS}
       injectedJavaScript={HAS_NATIVE_PULL_TO_REFRESH ? undefined : PULL_TO_REFRESH_JS}
       onMessage={onMessage}
       onLoadStart={(e) => {
