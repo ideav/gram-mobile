@@ -37,8 +37,8 @@ class MainApplication : Application(), ReactApplication {
   override fun onCreate() {
     super.onCreate()
     loadReactNative(this)
-    // Канал пушей (#13): FCM кладёт уведомления в "default" (meta-data в
-    // src/integram/AndroidManifest.xml); без канала Android 8+ их не показывает.
+    // Канал пушей (#13): FCM кладёт уведомления в "default" (firebase.json →
+    // messaging_android_notification_channel_id); без канала Android 8+ их не показывает.
     if (BuildConfig.PUSH && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
       val channel = NotificationChannel("default", "Уведомления", NotificationManager.IMPORTANCE_HIGH)
       getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
