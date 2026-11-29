@@ -189,20 +189,22 @@ const ViewScreen = ({ route, navigation }) => {
   // регистрирует страница базы своей сессией (контракт — ideav/crm#5797).
   const pushTokenRef = React.useRef(null);
   const loadedUrlRef = React.useRef('');
-  // пары в полёте: "<db>|<токен>" -> { key: база с хостом + токен, at }; страница могла
-  // уйти до ответа — через 30 с пара снова доступна для регистрации
+  // пары в полёте: "<хост>/<db>|<токен>" -> время внедрения; страница могла уйти до
+  // ответа — через 30 с пара снова доступна для регистрации
   const pushPendingRef = React.useRef(new Map());
+  // ожидание ответа на отзыв токена (forgotPin)
+  const pushRevokeRef = React.useRef(null);
   const registerPush = React.useCallback(async () => {
     const token = pushTokenRef.current;
     const page = push.dbPageOf(loadedUrlRef.current);
     if (!token || !page || !webViewRef.current) return;
-    const key = push.pairKey(page.origin, page.db, token);
-    const inFlight = page.db + '|' + token;
-    const pending = pushPendingRef.current.get(inFlight);
-    if (pending && Date.now() - pending.at < 30000) return;
-    if ((await push.registeredPairs()).includes(key)) return;
-    pushPendingRef.current.set(inFlight, { key, at: Date.now() });
-    webViewRef.current.injectJavaScript(push.registrationScript(page.db, token, Platform.OS));
+    const pair = { origin: page.origin, db: page.db, token };
+    const inFlight = page.origin + '/' + page.db + '|' + token;
+    const at = pushPendingRef.current.get(inFlight);
+    if (at && Date.now() - at < 30000) return;
+    if (push.samePair(await push.lastPair(), pair)) return;
+    pushPendingRef.current.set(inFlight, Date.now());
+    webViewRef.current?.injectJavaScript(push.registrationScript(page.origin, page.db, token, Platform.OS));
   }, []);
   React.useEffect(() => {
     let cleanup = () => {};
@@ -233,19 +235,30 @@ const ViewScreen = ({ route, navigation }) => {
     // «Забыли код» и лимит попыток = полный выход из сессии. Порядок: сначала
     // сессия (cookies, lastUrl), PIN — последним: убийство процесса посередине
     // не должно оставить «PIN снят, а сессия жива».
+    // Пока сессия жива — отзыв токена страницей (не дольше 2 с): без сети deleteToken
+    // не пройдёт, и пуши прежнего пользователя продолжали бы приходить.
+    const last = await push.lastPair();
+    pushTokenRef.current = null;
+    pushPendingRef.current.clear();
+    if (last && webViewRef.current) {
+      await new Promise((resolve) => {
+        const timer = setTimeout(resolve, 2000);
+        pushRevokeRef.current = () => { clearTimeout(timer); resolve(null); };
+        webViewRef.current.injectJavaScript(push.registrationScript(last.origin, last.db, last.token, Platform.OS, true));
+      });
+      pushRevokeRef.current = null;
+    }
     await AsyncStorage.removeItem('lastUrl');
     if (GramNative && GramNative.clearCookies) {
       try { await GramNative.clearCookies(); } catch { /* ниже всё равно уходим на старт */ }
     }
-    pushTokenRef.current = null;
-    pushPendingRef.current.clear();
-    const fresh = await push.dropToken();
     await pinStorage.clearPin();
-    pushTokenRef.current = fresh;
     setPinOn(false);
     unlock();
     setCurrentUrl({ uri: APP_LINK });
     webViewRef.current?.reload();
+    // новый токен — в фоне: сеть не держит экран PIN; его зарегистрирует следующий вход
+    push.dropToken().then((fresh) => { if (fresh) pushTokenRef.current = fresh; });
   }, [unlock]);
 
   useEffect(() => {
@@ -325,10 +338,16 @@ const ViewScreen = ({ route, navigation }) => {
     }
     const reg = push.parseRegistered(data);
     if (reg) {
-      const inFlight = reg.db + '|' + reg.token;
-      const pending = pushPendingRef.current.get(inFlight);
+      if (reg.revoke) {
+        pushRevokeRef.current?.();
+        return;
+      }
+      const inFlight = reg.origin + '/' + reg.db + '|' + reg.token;
+      const pending = pushPendingRef.current.has(inFlight);
       pushPendingRef.current.delete(inFlight);
-      if (reg.ok && pending && reg.token === pushTokenRef.current) push.rememberPair(pending.key);
+      if (reg.ok && pending && reg.token === pushTokenRef.current) {
+        push.rememberPair({ origin: reg.origin, db: reg.db, token: reg.token });
+      }
       return;
     }
     const req = parseRequest(data);
@@ -352,7 +371,10 @@ const ViewScreen = ({ route, navigation }) => {
         // сессия сервера истекла — страница входа; замок снимаем, нужен полный вход (#12)
         if (lockedRef.current && isLoginUrl(e.url)) unlock();
         // страница входа — дальше может войти другой пользователь: регистрацию повторить
-        if (isLoginUrl(e.url)) push.forgetPairs();
+        if (isLoginUrl(e.url)) {
+          pushPendingRef.current.clear();
+          push.forgetPairs();
+        }
         await AsyncStorage.setItem('lastUrl', e.url);
       }}
       injectedJavaScriptBeforeContentLoaded={INIT_JS}
