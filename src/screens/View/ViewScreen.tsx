@@ -556,7 +556,8 @@ const ViewScreen = ({ route, navigation }) => {
       onRenderingError={() => attemptOffline()}
       onHttpError={(e) => attemptOffline(e.nativeEvent.url)}
       onError={(e) => attemptOffline(e.nativeEvent.url)}
-      // Домены приложения — внутри WebView, остальное — системный браузер (#11)
+      // Домены приложения и OAuth Яндекса — внутри WebView (#11, #31),
+      // остальное — системный браузер
       onShouldStartLoadWithRequest={(req) => {
         const external = externalUrlToOpen(req.url);
         if (external) {

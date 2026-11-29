@@ -1,4 +1,4 @@
-import { isAppUrl, externalUrlToOpen } from '../src/config/Links';
+import { isAppUrl, isOauthUrl, externalUrlToOpen } from '../src/config/Links';
 
 describe('isAppUrl — домены приложения (#11)', () => {
   test('оба домена и пути', () => {
@@ -47,5 +47,35 @@ describe('externalUrlToOpen — что открыть системным бра�
     expect(externalUrlToOpen('data:text/html,<b>hi</b>')).toBeNull();
     expect(externalUrlToOpen('blob:https://ideav.ru/1234')).toBeNull();
     expect(externalUrlToOpen('file:///sdcard/x.html')).toBeNull();
+  });
+});
+
+describe('OAuth Яндекса — внутри WebView (#31)', () => {
+  test('isOauthUrl: цепочка входа и весь *.yandex.ru', () => {
+    expect(isOauthUrl('https://oauth.yandex.ru/authorize?client_id=x')).toBe(true);
+    expect(isOauthUrl('https://passport.yandex.ru/auth?retpath=1')).toBe(true);
+    expect(isOauthUrl('https://passport.yandex.ru/registration')).toBe(true);
+    expect(isOauthUrl('https://id.yandex.ru/')).toBe(true);
+    expect(isOauthUrl('https://yandex.ru/')).toBe(true);
+    expect(isOauthUrl('https://www.yandex.ru/')).toBe(true);
+  });
+
+  test('isOauthUrl: похожие чужие — нет', () => {
+    expect(isOauthUrl('https://fakeyandex.ru/')).toBe(false);
+    expect(isOauthUrl('https://evil.com/?host=yandex.ru')).toBe(false);
+    expect(isOauthUrl('https://evil.com/yandex.ru')).toBe(false);
+    expect(isOauthUrl('mailto:a@b.c')).toBe(false);
+  });
+
+  test('externalUrlToOpen: хосты Яндекса не уходят в браузер', () => {
+    expect(externalUrlToOpen('https://oauth.yandex.ru/authorize?client_id=x')).toBeNull();
+    expect(externalUrlToOpen('https://passport.yandex.ru/auth')).toBeNull();
+    expect(externalUrlToOpen('https://id.yandex.ru/')).toBeNull();
+  });
+
+  test('остальные внешние ссылки по-прежнему наружу (#11)', () => {
+    expect(externalUrlToOpen('https://id.vk.com/')).toBe('https://id.vk.com/');
+    expect(externalUrlToOpen('https://yandex.com/')).toBe('https://yandex.com/');
+    expect(externalUrlToOpen('https://example.com/page')).toBe('https://example.com/page');
   });
 });
