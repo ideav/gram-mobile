@@ -23,6 +23,11 @@ import * as pinStorage from "../../pin/pinStorage";
 import { registerFailure, shouldLock, isLoginUrl, DEFAULT_THRESHOLD_MIN } from "../../pin/gate";
 import { initScript, parseRequest, eventScript } from "../../native/bridge";
 import * as push from "../../push/push";
+import * as snapStore from "../../offline/snapshotStore";
+import * as drafts from "../../offline/drafts";
+import * as offlineBatch from "../../offline/batch";
+import * as offlineScripts from "../../offline/scripts";
+import OfflineScreen from "../../offline/OfflineScreen";
 
 // Нативный мост (issue #23): распознавание речи для страниц — только Android, где
 // WebView не даёт странице Web Speech API. Модуль — android/.../GramNativeModule.kt.
@@ -206,6 +211,134 @@ const ViewScreen = ({ route, navigation }) => {
     pushPendingRef.current.set(inFlight, Date.now());
     webViewRef.current?.injectJavaScript(push.registrationScript(page.origin, page.db, token, Platform.OS));
   }, []);
+
+  // Offline-режим (#5798): кэш снапшота роли снимает страница базы (same-origin,
+  // offlineScripts), очередь черновиков хранится локально (drafts) и сливается
+  // страницей через /{db}/_m_batch при появлении сети. Все обращения к серверу —
+  // только из страницы, новых путей аутентификации нет.
+  const [offline, setOffline] = React.useState<
+    { origin: string; db: string; snapshot: snapStore.Snapshot } | null
+  >(null);
+  // гвард: ошибка загрузки и загрузка приходят пачкой — экран включаем один раз
+  const offlineRef = React.useRef(false);
+  const [queue, setQueue] = React.useState<drafts.Draft[]>([]);
+  const [flushNote, setFlushNote] = React.useState<string | null>(null);
+  // "<origin>/<db>" → батчи в полёте; страница могла уйти до ответа (мёртвую
+  // запись через 60 с можно перезатереть — черновики остаются в очереди)
+  const flushBatchesRef = React.useRef(new Map<string, { batches: offlineBatch.Batch[]; at: number }>());
+  // "<origin>/<db>" → время последней попытки снять снапшот (не чаще раза в 15 с,
+  // поверх потолка shouldRefresh — чтобы серия загрузок не спамила запросами)
+  const snapAtRef = React.useRef(new Map<string, number>());
+
+  const closeOffline = React.useCallback(() => {
+    offlineRef.current = false;
+    setOffline(null);
+  }, []);
+
+  // Загрузка страницы базы удалась: слить очередь черновиков и обновить снапшот.
+  const syncPage = React.useCallback(async (url: string) => {
+    const page = push.dbPageOf(url);
+    if (!page) return;
+    const key = page.origin + '/' + page.db;
+    const inFlight = flushBatchesRef.current.get(key);
+    if (!inFlight || Date.now() - inFlight.at > 60000) {
+      const q = await drafts.listDrafts(page.origin, page.db);
+      const batches = offlineBatch.buildBatches(q);
+      if (batches.length && webViewRef.current) {
+        flushBatchesRef.current.set(key, { batches, at: Date.now() });
+        webViewRef.current.injectJavaScript(offlineScripts.flushScript(page.origin, page.db, batches));
+      }
+    }
+    const last = snapAtRef.current.get(key) || 0;
+    if (Date.now() - last < 15000) return;
+    snapAtRef.current.set(key, Date.now());
+    if (!(await snapStore.shouldRefresh(page.origin, page.db))) return;
+    webViewRef.current?.injectJavaScript(offlineScripts.snapshotScript(page.origin, page.db));
+  }, []);
+
+  // Ответ _m_batch по каждому батчу (n → qid) применяем к очереди: ok — из
+  // очереди, отказ — остаётся с пометкой. Батч без ответа сервера черновики
+  // не трогает — они уйдут со следующей загрузкой страницы.
+  const handleFlush = React.useCallback(async (msg: {
+    origin: string; db: string; ok: boolean; error: string | null; raw: unknown[];
+  }) => {
+    const key = msg.origin + '/' + msg.db;
+    const entry = flushBatchesRef.current.get(key);
+    const batches = entry ? entry.batches : [];
+    flushBatchesRef.current.delete(key);
+    const results: Array<{ qid: string; ok: boolean; error?: string }> = [];
+    batches.forEach((b, i) => {
+      const rawi = msg.raw[i];
+      if (!Array.isArray(rawi)) return;
+      offlineBatch.parseBatchResults(b, { results: rawi }).forEach((r) => results.push(r));
+    });
+    const q = await drafts.settleResults(msg.origin, msg.db, results);
+    setQueue(q);
+    const applied = results.filter((r) => r.ok).length;
+    const failed = results.length - applied;
+    if (results.length) {
+      setFlushNote(
+        `Повтор: применено ${applied}` +
+        (failed ? `, не применено ${failed}` : '') +
+        (q.length ? `, в очереди ${q.length}` : ', очередь пуста'),
+      );
+    } else if (!msg.ok) {
+      setFlushNote(`Повтор не удался: ${msg.error || 'сеть недоступна'}`);
+    }
+  }, []);
+
+  // Страница базы не загрузилась: если у этой базы есть кэш снапшота — показать
+  // offline-экран вместо ошибки WebView. Страницы входа и чужие адреса — мимо.
+  const attemptOffline = React.useCallback((failedUrl?: string) => {
+    setRefreshing(false);
+    if (offlineRef.current) return;
+    const target = failedUrl || currentUrl.uri || '';
+    if (!target || isLoginUrl(target)) return;
+    const page = push.dbPageOf(target);
+    if (!page) return;
+    snapStore.loadSnapshot(page.origin, page.db).then((cached) => {
+      if (!cached || offlineRef.current) return;
+      offlineRef.current = true;
+      setOffline({ origin: page.origin, db: page.db, snapshot: cached.snapshot });
+      setFlushNote(null);
+      drafts.listDrafts(page.origin, page.db).then(setQueue);
+    });
+  }, [currentUrl.uri]);
+
+  const retryOnline = React.useCallback(() => {
+    closeOffline();
+    setRefreshing(true);
+    webViewRef.current?.reload();
+  }, [closeOffline]);
+
+  const backFromOffline = React.useCallback(() => {
+    closeOffline();
+    if (canGoBack) webViewRef.current?.goBack();
+    else BackHandler.exitApp();
+  }, [closeOffline, canGoBack]);
+
+  const openOnline = React.useCallback((url: string) => {
+    closeOffline();
+    setCurrentUrl({ uri: url });
+  }, [closeOffline]);
+
+  // Черновики на offline-экране: новая запись и правка главного значения — в
+  // очередь ( draft порядок = порядок применения), удалить черновик — из очереди.
+  const createDraft = React.useCallback((tableId: string, value: string) => {
+    if (!offline) return;
+    drafts.addDraft(offline.origin, offline.db, { kind: 'new', tableId, value }).then(setQueue);
+  }, [offline]);
+
+  const editDraft = React.useCallback((tableId: string, objId: number, value: string) => {
+    if (!offline) return;
+    drafts.addDraft(offline.origin, offline.db, { kind: 'edit', tableId, objId, value }).then(setQueue);
+  }, [offline]);
+
+  const dropDraft = React.useCallback((qid: string) => {
+    if (!offline) return;
+    drafts.dropDraft(offline.origin, offline.db, qid).then(setQueue);
+  }, [offline]);
+
   React.useEffect(() => {
     let cleanup = () => {};
     let alive = true;
@@ -249,6 +382,10 @@ const ViewScreen = ({ route, navigation }) => {
       pushRevokeRef.current = null;
     }
     await AsyncStorage.removeItem('lastUrl');
+    // offline-кэш роли и её черновики прежнего пользователя не переживают выход
+    await snapStore.forgetAllSnapshots();
+    await drafts.forgetAllDrafts();
+    setQueue([]);
     if (GramNative && GramNative.clearCookies) {
       try { await GramNative.clearCookies(); } catch { /* ниже всё равно уходим на старт */ }
     }
@@ -350,12 +487,24 @@ const ViewScreen = ({ route, navigation }) => {
       }
       return;
     }
+    // offline-режим (#5798): снапшот снят страницей — в кэш; очередь слита —
+    // применённое убрать из очереди, остальное пометить
+    const snapMsg = offlineScripts.parseSnapshotMessage(data);
+    if (snapMsg) {
+      if (snapMsg.ok) snapStore.saveSnapshot(snapMsg.origin, snapMsg.db, snapMsg.snapshot);
+      return;
+    }
+    const flushMsg = offlineScripts.parseFlushMessage(data);
+    if (flushMsg) {
+      handleFlush(flushMsg);
+      return;
+    }
     const req = parseRequest(data);
     if (!req) return;
     // под замком страница микрофон не получает
     if (req.type === 'speech.start') { if (!lockedRef.current) startSpeech(req.lang); }
     else if (req.type === 'speech.stop') GramNative?.stopSpeech();
-  }, [reload, startSpeech]);
+  }, [reload, startSpeech, handleFlush]);
 
   const webView = (
     <WebView
@@ -391,15 +540,22 @@ const ViewScreen = ({ route, navigation }) => {
         setRefreshing(false);
         loadedUrlRef.current = e.nativeEvent.url || '';
         registerPush();
+        // offline-режим (#5798): слив черновиков + обновление снапшота; скрипт
+        // сам проверит, что открыт его хост и база — на странице с ошибкой
+        // fetch просто не пройдёт и очередь не тронет.
+        syncPage(e.nativeEvent.url || '');
         if (!HAS_NATIVE_PULL_TO_REFRESH) {
           // Детектор должен жить и на странице с ошибкой (нет сети) — там
           // свайп-обновление нужнее всего, а injectedJavaScript туда не доходит.
           webViewRef.current?.injectJavaScript(PULL_TO_REFRESH_JS);
         }
       }}
-      onError={(e) => {
-        setRefreshing(false);
-      }}
+      // Не загрузилась страница базы (нет сети / ошибка HTTP / упал рендер):
+      // если у базы есть offline-снапшот — показываем свой экран вместо ошибки.
+      // onError/onHttpError в react-native-webview — только главная фрейм-загрузка.
+      onRenderingError={() => attemptOffline()}
+      onHttpError={(e) => attemptOffline(e.nativeEvent.url)}
+      onError={(e) => attemptOffline(e.nativeEvent.url)}
       // Домены приложения — внутри WebView, остальное — системный браузер (#11)
       onShouldStartLoadWithRequest={(req) => {
         const external = externalUrlToOpen(req.url);
@@ -422,6 +578,22 @@ const ViewScreen = ({ route, navigation }) => {
   return (
     <View style={{ flex: 1, paddingTop: insets.top, paddingBottom: insets.bottom }}>
       {webView}
+      {/* Offline-экран поверх WebView (PIN-замок выше — гейт не обходится) */}
+      {offline && (
+        <OfflineScreen
+          origin={offline.origin}
+          db={offline.db}
+          snapshot={offline.snapshot}
+          queue={queue}
+          flushNote={flushNote}
+          onRetry={retryOnline}
+          onBack={backFromOffline}
+          onMenuPress={openOnline}
+          onCreate={createDraft}
+          onEdit={editDraft}
+          onDropDraft={dropDraft}
+        />
+      )}
       {refreshing && !HAS_NATIVE_PULL_TO_REFRESH && (
         <ActivityIndicator style={styles.spinner} size="small" />
       )}
