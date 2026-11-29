@@ -1,0 +1,16 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- App Links ideav.ru и ai.ideav.online — только у основного приложения «Интеграм»:
+         «Знакомства» (флейвор contacts, issue #23) ссылки сайта не перехватывает. -->
+    <application>
+      <activity android:name=".MainActivity">
+        <intent-filter android:autoVerify="true">
+          <action android:name="android.intent.action.VIEW" />
+          <category android:name="android.intent.category.DEFAULT" />
+          <category android:name="android.intent.category.BROWSABLE" />
+          <data android:scheme="https" />
+          <data android:host="ideav.ru" />
+          <data android:host="ai.ideav.online" />
+        </intent-filter>
+      </activity>
+    </application>
+</manifest>

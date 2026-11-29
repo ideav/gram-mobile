@@ -59,9 +59,18 @@ jobs:
           cd android
           ./gradlew assembleRelease --no-daemon
 
-      - name: Upload APK artifact
+      # Два приложения из одного кода (productFlavors, issue #23): «Интеграм» и
+      # «Знакомства» (органайзер базы contacts). Свой applicationId — ставятся рядом.
+      - name: Upload APK artifact (Интеграм)
         uses: actions/upload-artifact@v4
         with:
           name: integram-mobile-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          path: android/app/build/outputs/apk/integram/release/*.apk
+          if-no-files-found: error
+
+      - name: Upload APK artifact (Знакомства)
+        uses: actions/upload-artifact@v4
+        with:
+          name: contacts-apk
+          path: android/app/build/outputs/apk/contacts/release/*.apk
           if-no-files-found: error
