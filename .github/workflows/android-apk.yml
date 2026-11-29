@@ -14,6 +14,15 @@ name: Android APK
 
 on:
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'android/**'
+      - 'src/**'
+      - 'App.tsx'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/android-apk.yml'
   pull_request:
     paths:
       - 'android/**'
@@ -87,3 +96,18 @@ jobs:
           name: contacts-apk
           path: android/app/build/outputs/apk/contacts/release/*.apk
           if-no-files-found: error
+
+      # Автовыкладка на ideav.ru (#25): ключ из секрета APK_DEPLOY_KEY —
+      # выделенный пользователь apkdeploy с forced command /usr/local/bin/apk-deploy
+      # (пишет только /download/Integram.Mobile.apk), не root. Пуш-ссылки на
+      # артефакт для людей — всегда вручную в Actions.
+      - name: Deploy APK to ideav.ru
+        if: github.ref == 'refs/heads/main'
+        env:
+          APK_DEPLOY_KEY: ${{ secrets.APK_DEPLOY_KEY }}
+        run: |
+          mkdir -p ~/.ssh
+          printf '%s\n' "$APK_DEPLOY_KEY" > ~/.ssh/deploy_key
+          chmod 600 ~/.ssh/deploy_key
+          apk=$(ls android/app/build/outputs/apk/integram/release/*.apk | head -1)
+          ssh -i ~/.ssh/deploy_key -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new apkdeploy@92.242.60.37 < "$apk"
