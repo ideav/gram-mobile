@@ -11,9 +11,11 @@ const APP_DOMAINS = ['ideav.ru', 'ai.ideav.online'];
 
 const LINKS = APP_DOMAINS.map((host) => ({ title: host, url: `https://${host}` }));
 // Стартовый адрес — свой у каждого приложения из одного кода (productFlavors в
-// android/app/build.gradle, issue #23): «Интеграм» — https://ideav.ru, «Знакомства» —
-// органайзер базы contacts. Без нативного модуля (iOS, тесты) — https://ideav.ru.
-const APP_LINK = (NativeModules.GramNative && NativeModules.GramNative.startUrl) || 'https://ideav.ru';
+// android/app/build.gradle, issue #23): «Интеграм» — https://ideav.ru/start.html,
+// «Знакомства» — органайзер базы contacts. Если не задан (пустой/модуля нет —
+// iOS, тесты) — главная https://ideav.ru/start.html (белый экран вместо неё —
+// баг запуска, гм #29 в чате 29.11: после установки — белый экран).
+const APP_LINK = (NativeModules.GramNative && NativeModules.GramNative.startUrl) || 'https://ideav.ru/start.html';
 
 // Хост URL относится к доменам приложения (включая их поддомены).
 const isAppUrl = (url) => {

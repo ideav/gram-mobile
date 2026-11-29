@@ -131,7 +131,7 @@ android {
             dimension "app"
             applicationId "com.integram.mobile"
             resValue "string", "app_name", "Интеграм"
-            buildConfigField "String", "START_URL", "\"https://ideav.ru\""
+            buildConfigField "String", "START_URL", "\"https://ideav.ru/start.html\""
             // пуши (#13): FCM настроен только у основного приложения и только при
             // google-services.json (CI); локальная сборка без него — без пушей
             buildConfigField "boolean", "PUSH", file('google-services.json').exists() ? "true" : "false"
