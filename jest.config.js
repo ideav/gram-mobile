@@ -5,4 +5,9 @@ module.exports = {
   transformIgnorePatterns: [
     'node_modules/(?!(react-native|@react-native|@react-native-community|@react-navigation|react-native-screens|react-native-safe-area-context|@react-native-async-storage|react-native-webview)/)',
   ],
+  // react-native-keychain — нативный модуль, в jest подставляется мок
+  // (__mocks__/react-native-keychain.js); real-пакет нужен только сборке.
+  moduleNameMapper: {
+    '^react-native-keychain$': '<rootDir>/__mocks__/react-native-keychain.js',
+  },
 };

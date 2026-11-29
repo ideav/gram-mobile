@@ -2,6 +2,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import React, { useEffect } from "react";
 import {
   ActivityIndicator,
+  AppState,
   BackHandler,
   Linking,
   NativeEventEmitter,
@@ -16,6 +17,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import WebView from "react-native-webview";
 import APP_LINK, { externalUrlToOpen } from "../../config/Links";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import PinScreen from "../../pin/PinScreen";
+import PinSetupSheet from "../../pin/PinSetupSheet";
+import * as pinStorage from "../../pin/pinStorage";
+import { registerFailure, shouldLock, isLoginUrl, DEFAULT_THRESHOLD_MIN } from "../../pin/gate";
 import { initScript, parseRequest, eventScript } from "../../native/bridge";
 
 // Нативный мост (issue #23): распознавание речи для страниц — только Android, где
@@ -115,6 +120,97 @@ const ViewScreen = ({ route, navigation }) => {
   const insets = useSafeAreaInsets();
   const webViewRef = React.useRef(null);
 
+  // Быстрый вход (#12): PIN + биометрия, блокировка после порога в фоне.
+  const [pinOn, setPinOn] = React.useState(false);
+  const [locked, setLocked] = React.useState(false);
+  const [bioLabel, setBioLabel] = React.useState(null);
+  const [setupOpen, setSetupOpen] = React.useState(false);
+  const [thresholdMin, setThresholdMin] = React.useState(DEFAULT_THRESHOLD_MIN);
+  const backgroundedAt = React.useRef(null);
+  // ready = флаг PIN прочитан. До этого страница под непрозрачной шторкой: иначе
+  // при холодном старте lastUrl / диплинк / тап по пушу виден до замка.
+  const [ready, setReady] = React.useState(false);
+  // covered = приложение не на переднем плане: шторка прячет страницу в
+  // переключателе приложений, пока PIN включён.
+  const [covered, setCovered] = React.useState(false);
+  const lockedRef = React.useRef(false);
+
+  const lock = React.useCallback(() => {
+    lockedRef.current = true;
+    setLocked(true);
+    // настройки (Modal) рисуются поверх замка — закрываем; микрофон под замком не нужен
+    setSetupOpen(false);
+    GramNative?.stopSpeech();
+  }, []);
+  const unlock = React.useCallback(() => {
+    lockedRef.current = false;
+    setLocked(false);
+  }, []);
+
+  React.useEffect(() => {
+    (async () => {
+      try {
+        const on = await pinStorage.pinEnabled();
+        setPinOn(on);
+        // холодный старт при включённом коде — сразу под замком
+        if (on) lock();
+      } finally {
+        setReady(true);
+      }
+      setThresholdMin(await pinStorage.getThresholdMin());
+      setBioLabel(await pinStorage.biometryLabel());
+    })();
+  }, [lock]);
+
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'background' || st === 'inactive') {
+        if (st === 'background') backgroundedAt.current = Date.now();
+        if (pinOn) setCovered(true);
+      } else if (st === 'active') {
+        if (
+          shouldLock({
+            enabled: pinOn,
+            backgroundedAt: backgroundedAt.current,
+            now: Date.now(),
+            thresholdMs: thresholdMin * 60000,
+          })
+        ) {
+          lock();
+        }
+        setCovered(false);
+      }
+    });
+    return () => sub.remove();
+  }, [pinOn, thresholdMin, lock]);
+
+  const verifyPin = React.useCallback(async (pin) => {
+    // попытка засчитывается до проверки и хранится на диске (лимит переживает перезапуск)
+    const prev = await pinStorage.noteAttempt();
+    const ok = await pinStorage.verifyPin(pin);
+    if (ok) {
+      await pinStorage.resetAttempts();
+      return { ok: true, cleared: false, attemptsLeft: 0 };
+    }
+    const r = registerFailure(prev);
+    return { ok, cleared: r.cleared, attemptsLeft: r.cleared ? 0 : r.attemptsLeft };
+  }, []);
+
+  const forgotPin = React.useCallback(async () => {
+    // «Забыли код» и лимит попыток = полный выход из сессии. Порядок: сначала
+    // сессия (cookies, lastUrl), PIN — последним: убийство процесса посередине
+    // не должно оставить «PIN снят, а сессия жива».
+    await AsyncStorage.removeItem('lastUrl');
+    if (GramNative && GramNative.clearCookies) {
+      try { await GramNative.clearCookies(); } catch { /* ниже всё равно уходим на старт */ }
+    }
+    await pinStorage.clearPin();
+    setPinOn(false);
+    unlock();
+    setCurrentUrl({ uri: APP_LINK });
+    webViewRef.current?.reload();
+  }, [unlock]);
+
   useEffect(() => {
     if (initialUrl) {
       setCurrentUrl({ uri: initialUrl });
@@ -192,7 +288,8 @@ const ViewScreen = ({ route, navigation }) => {
     }
     const req = parseRequest(data);
     if (!req) return;
-    if (req.type === 'speech.start') startSpeech(req.lang);
+    // под замком страница микрофон не получает
+    if (req.type === 'speech.start') { if (!lockedRef.current) startSpeech(req.lang); }
     else if (req.type === 'speech.stop') GramNative?.stopSpeech();
   }, [reload, startSpeech]);
 
@@ -207,6 +304,8 @@ const ViewScreen = ({ route, navigation }) => {
       onNavigationStateChange={async (e) => {
         // console.log('aaa', e.url);
         setCurrentUrl({ uri: e.url });
+        // сессия сервера истекла — страница входа; замок снимаем, нужен полный вход (#12)
+        if (lockedRef.current && isLoginUrl(e.url)) unlock();
         await AsyncStorage.setItem('lastUrl', e.url);
       }}
       injectedJavaScriptBeforeContentLoaded={INIT_JS}
@@ -255,9 +354,41 @@ const ViewScreen = ({ route, navigation }) => {
       {refreshing && !HAS_NATIVE_PULL_TO_REFRESH && (
         <ActivityIndicator style={styles.spinner} size="small" />
       )}
-      <View pointerEvents="none" style={styles.stampBox}>
-        <Text style={styles.stamp}>{buildStamp()}</Text>
+      <View style={styles.stampBox}>
+        {/* долгое нажатие на штамп — вход в настройки быстрого входа (#12) */}
+        <Text onLongPress={() => setSetupOpen(true)} style={styles.stamp}>
+          {buildStamp()}
+        </Text>
       </View>
+      {(!ready || (covered && pinOn)) && !locked && <View style={styles.cover} />}
+      {locked && (
+        <PinScreen
+          biometryLabel={bioLabel}
+          verify={verifyPin}
+          onUnlock={unlock}
+          onBiometry={pinStorage.unlockByBiometry}
+          onForgot={forgotPin}
+        />
+      )}
+      <PinSetupSheet
+        visible={setupOpen}
+        pinOn={pinOn}
+        thresholdMin={thresholdMin}
+        biometryLabel={bioLabel}
+        onClose={() => setSetupOpen(false)}
+        onSetPin={async (pin) => {
+          await pinStorage.setPin(pin);
+          setPinOn(true);
+        }}
+        onDisable={async () => {
+          await pinStorage.clearPin();
+          setPinOn(false);
+        }}
+        onSetThreshold={async (m) => {
+          await pinStorage.setThresholdMin(m);
+          setThresholdMin(m);
+        }}
+      />
     </View>
   );
 };
@@ -267,6 +398,13 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: 12,
     alignSelf: 'center',
+  },
+  // непрозрачная шторка: до чтения флага PIN и вне переднего плана
+  cover: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 9,
+    elevation: 9,
+    backgroundColor: '#fff',
   },
   stampBox: {
     position: 'absolute',
