@@ -2,6 +2,7 @@ import { useFocusEffect } from "@react-navigation/native";
 import React, { useEffect } from "react";
 import {
   ActivityIndicator,
+  AppState,
   BackHandler,
   Linking,
   Platform,
@@ -13,6 +14,10 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import WebView from "react-native-webview";
 import APP_LINK, { externalUrlToOpen } from "../../config/Links";
 import AsyncStorage from "@react-native-async-storage/async-storage";
+import PinScreen from "../../pin/PinScreen";
+import PinSetupSheet from "../../pin/PinSetupSheet";
+import * as pinStorage from "../../pin/pinStorage";
+import { registerFailure, shouldLock, DEFAULT_THRESHOLD_MIN } from "../../pin/gate";
 
 // Свайп сверху вниз = перезагрузка страницы, как в браузере.
 // На iOS это умеет сам WebView (проп pullToRefreshEnabled). На Android такого
@@ -104,6 +109,71 @@ const ViewScreen = ({ route, navigation }) => {
   const [refreshing, setRefreshing] = React.useState(false);
   const insets = useSafeAreaInsets();
   const webViewRef = React.useRef(null);
+
+  // Быстрый вход (#12): PIN + биометрия, блокировка после порога в фоне.
+  const [pinOn, setPinOn] = React.useState(false);
+  const [locked, setLocked] = React.useState(false);
+  const [bioLabel, setBioLabel] = React.useState(null);
+  const [setupOpen, setSetupOpen] = React.useState(false);
+  const [thresholdMin, setThresholdMin] = React.useState(DEFAULT_THRESHOLD_MIN);
+  const attempts = React.useRef(0);
+  const backgroundedAt = React.useRef(null);
+
+  React.useEffect(() => {
+    (async () => {
+      const on = await pinStorage.pinEnabled();
+      setPinOn(on);
+      setThresholdMin(await pinStorage.getThresholdMin());
+      setBioLabel(await pinStorage.biometryLabel());
+      // холодный старт при включённом коде — сразу под замком
+      if (on) setLocked(true);
+    })();
+  }, []);
+
+  React.useEffect(() => {
+    const sub = AppState.addEventListener('change', (st) => {
+      if (st === 'background') {
+        backgroundedAt.current = Date.now();
+      } else if (st === 'active') {
+        if (
+          shouldLock({
+            enabled: pinOn,
+            backgroundedAt: backgroundedAt.current,
+            now: Date.now(),
+            thresholdMs: thresholdMin * 60000,
+          })
+        ) {
+          setLocked(true);
+        }
+      }
+    });
+    return () => sub.remove();
+  }, [pinOn, thresholdMin]);
+
+  const verifyPin = React.useCallback(async (pin) => {
+    const ok = await pinStorage.verifyPin(pin);
+    if (ok) {
+      attempts.current = 0;
+      return { ok: true, cleared: false, attemptsLeft: 0 };
+    }
+    const r = registerFailure(attempts.current);
+    attempts.current = r.cleared ? 0 : attempts.current + 1;
+    return { ok, cleared: r.cleared, attemptsLeft: r.cleared ? 0 : r.attemptsLeft };
+  }, []);
+
+  const forgotPin = React.useCallback(async () => {
+    // «Забыли код» и лимит попыток = полный сброс сессии: cookies, lastUrl,
+    // PIN выключается до следующей установки.
+    attempts.current = 0;
+    await pinStorage.clearPin();
+    setPinOn(false);
+    setLocked(false);
+    await AsyncStorage.removeItem('lastUrl');
+    // clearCookies — статический метод react-native-webview на Android; на iOS
+    // cookies переживут сброс, но источник заменён на стартовую страницу.
+    if (typeof WebView.clearCookies === 'function') await WebView.clearCookies();
+    setCurrentUrl({ uri: APP_LINK });
+  }, []);
 
   useEffect(() => {
     if (initialUrl) {
@@ -214,9 +284,40 @@ const ViewScreen = ({ route, navigation }) => {
       {refreshing && !HAS_NATIVE_PULL_TO_REFRESH && (
         <ActivityIndicator style={styles.spinner} size="small" />
       )}
-      <View pointerEvents="none" style={styles.stampBox}>
-        <Text style={styles.stamp}>{buildStamp()}</Text>
+      <View style={styles.stampBox}>
+        {/* долгое нажатие на штамп — вход в настройки быстрого входа (#12) */}
+        <Text onLongPress={() => setSetupOpen(true)} style={styles.stamp}>
+          {buildStamp()}
+        </Text>
       </View>
+      {locked && (
+        <PinScreen
+          biometryLabel={bioLabel}
+          verify={verifyPin}
+          onUnlock={() => setLocked(false)}
+          onBiometry={pinStorage.unlockByBiometry}
+          onForgot={forgotPin}
+        />
+      )}
+      <PinSetupSheet
+        visible={setupOpen}
+        pinOn={pinOn}
+        thresholdMin={thresholdMin}
+        biometryLabel={bioLabel}
+        onClose={() => setSetupOpen(false)}
+        onSetPin={async (pin) => {
+          await pinStorage.setPin(pin);
+          setPinOn(true);
+        }}
+        onDisable={async () => {
+          await pinStorage.clearPin();
+          setPinOn(false);
+        }}
+        onSetThreshold={async (m) => {
+          await pinStorage.setThresholdMin(m);
+          setThresholdMin(m);
+        }}
+      />
     </View>
   );
 };
