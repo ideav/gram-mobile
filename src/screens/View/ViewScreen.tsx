@@ -185,15 +185,37 @@ const ViewScreen = ({ route, navigation }) => {
     return () => sub.remove();
   }, [pinOn, thresholdMin, lock]);
 
-  // Пуш-уведомления (#13): разрешение, регистрация токена (сервер — crm#5797),
-  // тап по пушу открывает страницу из payload.
+  // Пуш-уведомления (#13): тап по пушу открывает страницу из payload; токен
+  // регистрирует страница базы своей сессией (контракт — ideav/crm#5797).
+  const pushTokenRef = React.useRef(null);
+  const loadedUrlRef = React.useRef('');
+  // пары в полёте: "<db>|<токен>" -> { key: база с хостом + токен, at }; страница могла
+  // уйти до ответа — через 30 с пара снова доступна для регистрации
+  const pushPendingRef = React.useRef(new Map());
+  const registerPush = React.useCallback(async () => {
+    const token = pushTokenRef.current;
+    const page = push.dbPageOf(loadedUrlRef.current);
+    if (!token || !page || !webViewRef.current) return;
+    const key = push.pairKey(page.origin, page.db, token);
+    const inFlight = page.db + '|' + token;
+    const pending = pushPendingRef.current.get(inFlight);
+    if (pending && Date.now() - pending.at < 30000) return;
+    if ((await push.registeredPairs()).includes(key)) return;
+    pushPendingRef.current.set(inFlight, { key, at: Date.now() });
+    webViewRef.current.injectJavaScript(push.registrationScript(page.db, token, Platform.OS));
+  }, []);
   React.useEffect(() => {
     let cleanup = () => {};
+    let alive = true;
     (async () => {
-      cleanup = await push.initializePush((url) => setCurrentUrl({ uri: url }));
+      const c = await push.initializePush(
+        (url) => setCurrentUrl({ uri: url }),
+        (token) => { pushTokenRef.current = token; registerPush(); },
+      );
+      if (alive) cleanup = c; else c();
     })();
-    return () => cleanup();
-  }, []);
+    return () => { alive = false; cleanup(); };
+  }, [registerPush]);
 
   const verifyPin = React.useCallback(async (pin) => {
     // попытка засчитывается до проверки и хранится на диске (лимит переживает перезапуск)
@@ -215,7 +237,11 @@ const ViewScreen = ({ route, navigation }) => {
     if (GramNative && GramNative.clearCookies) {
       try { await GramNative.clearCookies(); } catch { /* ниже всё равно уходим на старт */ }
     }
+    pushTokenRef.current = null;
+    pushPendingRef.current.clear();
+    const fresh = await push.dropToken();
     await pinStorage.clearPin();
+    pushTokenRef.current = fresh;
     setPinOn(false);
     unlock();
     setCurrentUrl({ uri: APP_LINK });
@@ -297,6 +323,14 @@ const ViewScreen = ({ route, navigation }) => {
       reload();
       return;
     }
+    const reg = push.parseRegistered(data);
+    if (reg) {
+      const inFlight = reg.db + '|' + reg.token;
+      const pending = pushPendingRef.current.get(inFlight);
+      pushPendingRef.current.delete(inFlight);
+      if (reg.ok && pending && reg.token === pushTokenRef.current) push.rememberPair(pending.key);
+      return;
+    }
     const req = parseRequest(data);
     if (!req) return;
     // под замком страница микрофон не получает
@@ -317,6 +351,8 @@ const ViewScreen = ({ route, navigation }) => {
         setCurrentUrl({ uri: e.url });
         // сессия сервера истекла — страница входа; замок снимаем, нужен полный вход (#12)
         if (lockedRef.current && isLoginUrl(e.url)) unlock();
+        // страница входа — дальше может войти другой пользователь: регистрацию повторить
+        if (isLoginUrl(e.url)) push.forgetPairs();
         await AsyncStorage.setItem('lastUrl', e.url);
       }}
       injectedJavaScriptBeforeContentLoaded={INIT_JS}
@@ -331,6 +367,8 @@ const ViewScreen = ({ route, navigation }) => {
       }}
       onLoadEnd={(e) => {
         setRefreshing(false);
+        loadedUrlRef.current = e.nativeEvent.url || '';
+        registerPush();
         if (!HAS_NATIVE_PULL_TO_REFRESH) {
           // Детектор должен жить и на странице с ошибкой (нет сети) — там
           // свайп-обновление нужнее всего, а injectedJavaScript туда не доходит.

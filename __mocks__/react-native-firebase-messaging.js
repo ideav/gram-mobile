@@ -7,17 +7,29 @@ const state = {
   permission: 1,
   openHandlers: [],
   tokenHandlers: [],
+  messageHandlers: [],
+  calls: [],
+  tokenError: null,
+  nextToken: null,
 };
 
+const log = (name) => state.calls.push(name);
 const messaging = () => ({
-  requestPermission: async () => state.permission,
-  getToken: async () => state.token,
+  requestPermission: async () => { log('requestPermission'); return state.permission; },
+  getToken: async () => { log('getToken'); if (state.tokenError) throw state.tokenError; return state.token; },
+  deleteToken: async () => { log('deleteToken'); state.token = state.nextToken || null; },
+  onMessage: (cb) => {
+    log('onMessage');
+    state.messageHandlers.push(cb);
+    return () => {};
+  },
   onTokenRefresh: (cb) => {
     state.tokenHandlers.push(cb);
     return () => {};
   },
-  getInitialNotification: async () => state.initial,
+  getInitialNotification: async () => { log('getInitialNotification'); return state.initial; },
   onNotificationOpenedApp: (cb) => {
+    log('onNotificationOpenedApp');
     state.openHandlers.push(cb);
     return () => {};
   },

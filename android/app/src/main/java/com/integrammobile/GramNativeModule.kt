@@ -18,7 +18,7 @@ import com.facebook.react.modules.core.DeviceEventManagerModule
 /**
  * Нативные возможности для веб-страниц (issue #23).
  *
- * Константы: startUrl и flavor — из сборки (productFlavors в android/app/build.gradle),
+ * Константы: startUrl, flavor и push (есть ли FCM) — из сборки (productFlavors в android/app/build.gradle),
  * speech — есть ли на телефоне служба распознавания речи.
  *
  * Распознавание речи — системный SpeechRecognizer. WebView на Android не даёт странице
@@ -40,6 +40,7 @@ class GramNativeModule(private val ctx: ReactApplicationContext) : ReactContextB
   override fun getConstants(): Map<String, Any> = mapOf(
       "startUrl" to BuildConfig.START_URL,
       "flavor" to BuildConfig.FLAVOR,
+      "push" to BuildConfig.PUSH,
       "speech" to SpeechRecognizer.isRecognitionAvailable(ctx),
   )
 

@@ -1,6 +1,9 @@
 package com.integram.mobile
 
 import android.app.Application
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.os.Build
 import com.facebook.react.PackageList
 import com.facebook.react.ReactApplication
 import com.facebook.react.ReactHost
@@ -34,5 +37,11 @@ class MainApplication : Application(), ReactApplication {
   override fun onCreate() {
     super.onCreate()
     loadReactNative(this)
+    // Канал пушей (#13): FCM кладёт уведомления в "default" (meta-data в
+    // src/integram/AndroidManifest.xml); без канала Android 8+ их не показывает.
+    if (BuildConfig.PUSH && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+      val channel = NotificationChannel("default", "Уведомления", NotificationManager.IMPORTANCE_HIGH)
+      getSystemService(NotificationManager::class.java)?.createNotificationChannel(channel)
+    }
   }
 }

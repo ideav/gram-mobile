@@ -132,12 +132,15 @@ android {
             applicationId "com.integram.mobile"
             resValue "string", "app_name", "Интеграм"
             buildConfigField "String", "START_URL", "\"https://ideav.ru\""
+            // пуши (#13): FCM настроен только у основного приложения
+            buildConfigField "boolean", "PUSH", "true"
         }
         contacts {
             dimension "app"
             applicationId "com.integram.contacts"
             resValue "string", "app_name", "Знакомства"
             buildConfigField "String", "START_URL", "\"https://ideav.ru/contacts/organizer\""
+            buildConfigField "boolean", "PUSH", "false"
         }
     }
     signingConfigs {
