@@ -38,7 +38,21 @@ export async function setPin(pin: string): Promise<void> {
   }
 }
 
+// Неудачные попытки переживают перезапуск: иначе «убить приложение и ввести ещё
+// 4 кода» обходит лимит. Счётчик растёт ДО проверки кода — убийство процесса
+// посреди проверки попытку не возвращает. Возвращает число попыток до этой.
+const KEY_FAILURES = 'pin.failures';
+export async function noteAttempt(): Promise<number> {
+  const prev = Number(await AsyncStorage.getItem(KEY_FAILURES)) || 0;
+  await AsyncStorage.setItem(KEY_FAILURES, String(prev + 1));
+  return prev;
+}
+export async function resetAttempts(): Promise<void> {
+  await AsyncStorage.removeItem(KEY_FAILURES);
+}
+
 export async function clearPin(): Promise<void> {
+  await AsyncStorage.removeItem(KEY_FAILURES);
   await AsyncStorage.removeItem(KEY_ENABLED);
   await Keychain.resetGenericPassword({ service: PIN_SERVICE });
   await Keychain.resetGenericPassword({ service: BIO_SERVICE });

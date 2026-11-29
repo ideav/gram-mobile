@@ -7,7 +7,9 @@ import android.os.Looper
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
+import android.webkit.CookieManager
 import com.facebook.react.bridge.Arguments
+import com.facebook.react.bridge.Promise
 import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
@@ -126,6 +128,25 @@ class GramNativeModule(private val ctx: ReactApplicationContext) : ReactContextB
       active = false
       // stopListening дождётся onResults с последней фразой, затем finish().
       recognizer?.stopListening() ?: emit("speech.end")
+    }
+  }
+
+  /**
+   * Выход из сессии сайта (#12, «Забыли код?» и лимит попыток PIN): все cookies WebView
+   * стираются и сбрасываются на диск. Промис — true, если cookies удалены.
+   */
+  @ReactMethod
+  fun clearCookies(promise: Promise) {
+    main.post {
+      try {
+        val cm = CookieManager.getInstance()
+        cm.removeAllCookies { removed ->
+          cm.flush()
+          promise.resolve(removed || !cm.hasCookies())
+        }
+      } catch (e: Exception) {
+        promise.reject("cookies", e)
+      }
     }
   }
 

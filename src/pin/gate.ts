@@ -30,6 +30,13 @@ export function shouldLock(params: {
   return params.now - params.backgroundedAt >= params.thresholdMs;
 }
 
+// Страница входа сайта (сессия сервера истекла): ideav.ru уводит на
+// /start.html?db=…&r=InvalidToken. Там PIN-экран снимается — защищать нечего,
+// нужен полный вход (#12).
+export function isLoginUrl(url: string): boolean {
+  return /^https?:\/\/[^/]+\/(?:start\.html|login(?:\.html)?)(?:[?#/]|$)/i.test(url || '');
+}
+
 // Одна неудачная попытка: на MAX_ATTEMPTS — сигнал полного сброса сессии.
 export function registerFailure(attempts: number): AttemptResult {
   const n = attempts + 1;

@@ -6,6 +6,7 @@ import {
   registerFailure,
   MAX_ATTEMPTS,
   randomSalt,
+  isLoginUrl,
 } from '../src/pin/gate';
 import * as pinStorage from '../src/pin/pinStorage';
 
@@ -96,5 +97,31 @@ describe('pinStorage: цикл set → verify → clear', () => {
     expect(await pinStorage.pinEnabled()).toBe(false);
     expect(await pinStorage.verifyPin('9999')).toBe(false);
     expect(await pinStorage.unlockByBiometry()).toBe(false);
+  });
+});
+
+describe('страница входа снимает замок (#12)', () => {
+  test('start.html и login — да, обычные страницы — нет', () => {
+    expect(isLoginUrl('https://ideav.ru/start.html?db=contacts&r=InvalidToken&uri=/contacts')).toBe(true);
+    expect(isLoginUrl('https://ideav.ru/start.html')).toBe(true);
+    expect(isLoginUrl('https://ai.ideav.online/login')).toBe(true);
+    expect(isLoginUrl('https://ideav.ru/contacts/organizer')).toBe(false);
+    expect(isLoginUrl('https://ideav.ru/db/start.html.bak')).toBe(false);
+    expect(isLoginUrl('')).toBe(false);
+  });
+});
+
+describe('лимит попыток переживает перезапуск (#12)', () => {
+  test('счётчик на диске, растёт до проверки, сброс по успеху и clearPin', async () => {
+    await pinStorage.resetAttempts();
+    for (let i = 0; i < 4; i++) expect(await pinStorage.noteAttempt()).toBe(i);
+    // «перезапуск»: память процесса пропала, счётчик в хранилище остался
+    const prev = await pinStorage.noteAttempt();
+    expect(prev).toBe(4);
+    expect(registerFailure(prev)).toEqual({ cleared: true });
+    await pinStorage.resetAttempts();
+    expect(await pinStorage.noteAttempt()).toBe(0);
+    await pinStorage.clearPin();
+    expect(await pinStorage.noteAttempt()).toBe(0);
   });
 });

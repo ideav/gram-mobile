@@ -84,7 +84,16 @@ export const PinScreen = ({
 };
 
 const s = StyleSheet.create({
-  fill: { flex: 1, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center' },
+  // Поверх всего экрана, а не соседом WebView в колонке: иначе страница видна и
+  // нажимается над замком.
+  fill: {
+    ...StyleSheet.absoluteFillObject,
+    zIndex: 10,
+    elevation: 10,
+    backgroundColor: '#fff',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
   title: { fontSize: 18, marginBottom: 18 },
   dots: { flexDirection: 'row', gap: 14 },
   dot: { width: 14, height: 14, borderRadius: 7, borderWidth: 1, borderColor: '#999' },
