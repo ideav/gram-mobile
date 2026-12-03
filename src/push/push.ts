@@ -18,7 +18,6 @@ import { isLoginUrl } from '../pin/gate';
 
 const KEY_PERMISSION_ASKED = 'push.permissionAsked';
 const KEY_PAIRS = 'push.pairs';
-const KEY_LEGACY_PAIR = 'push.lastPair';   // одна пара — формат до регистрации на (токен, база)
 const MAX_PAIRS = 50;
 
 export type Pair = { origin: string; db: string; token: string };
@@ -82,16 +81,11 @@ function validPair(v: any): v is Pair {
   return !!v && typeof v.origin === 'string' && typeof v.db === 'string' && typeof v.token === 'string';
 }
 
-// Зарегистрированные пары (база, токен); прежний формат — одна пара.
+// Зарегистрированные пары (база, токен).
 export async function registeredPairs(): Promise<Pair[]> {
   try {
-    const raw = await AsyncStorage.getItem(KEY_PAIRS);
-    if (raw !== null) {
-      const v = JSON.parse(raw);
-      return Array.isArray(v) ? v.filter(validPair) : [];
-    }
-    const legacy = JSON.parse((await AsyncStorage.getItem(KEY_LEGACY_PAIR)) || 'null');
-    return validPair(legacy) ? [legacy] : [];
+    const v = JSON.parse((await AsyncStorage.getItem(KEY_PAIRS)) || '[]');
+    return Array.isArray(v) ? v.filter(validPair) : [];
   } catch {
     return [];
   }
@@ -111,12 +105,11 @@ export async function rememberPair(pair: Pair): Promise<void> {
     const list = (await registeredPairs()).filter((p) => !(p.origin === pair.origin && p.db === pair.db));
     list.push(pair);
     await AsyncStorage.setItem(KEY_PAIRS, JSON.stringify(list.slice(-MAX_PAIRS)));
-    await AsyncStorage.removeItem(KEY_LEGACY_PAIR);
   } catch { /* регистрация просто повторится */ }
 }
 
 export async function forgetPairs(): Promise<void> {
-  try { await AsyncStorage.multiRemove([KEY_PAIRS, KEY_LEGACY_PAIR]); } catch { /* регистрация просто повторится */ }
+  try { await AsyncStorage.removeItem(KEY_PAIRS); } catch { /* регистрация просто повторится */ }
 }
 
 // Когда регистрировать: на каждой загрузке страницы базы — если пара ещё не

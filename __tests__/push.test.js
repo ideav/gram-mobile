@@ -195,13 +195,6 @@ describe('пары (база, токен) и сброс', () => {
     expect(await push.registeredPairs()).toEqual([{ ...a, token: 'tok2' }]);
     expect(await push.isRegistered(a)).toBe(false);
   });
-  test('прежний формат (одна пара в push.lastPair) читается', async () => {
-    await AsyncStorage.setItem('push.lastPair', JSON.stringify(a));
-    expect(await push.registeredPairs()).toEqual([a]);
-    await push.rememberPair(b);
-    expect(await push.registeredPairs()).toEqual([a, b]);
-    expect(await AsyncStorage.getItem('push.lastPair')).toBeNull();
-  });
   test('forgetPairs очищает; мусор в хранилище — пусто', async () => {
     await push.rememberPair(a);
     await push.forgetPairs();
