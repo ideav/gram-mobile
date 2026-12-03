@@ -119,6 +119,50 @@ export async function forgetPairs(): Promise<void> {
   try { await AsyncStorage.multiRemove([KEY_PAIRS, KEY_LEGACY_PAIR]); } catch { /* регистрация просто повторится */ }
 }
 
+// Когда регистрировать: на каждой загрузке страницы базы — если пара ещё не
+// зарегистрирована в этом сеансе входа. Сохранённый список пар (registeredPairs) —
+// только для отзыва: в той же базе мог войти другой пользователь, а сервер держит строку
+// за прежним. Страница входа (выход, смена пользователя) и reset() сеанс сбрасывают.
+// Неудачная попытка повторяется не раньше чем через RETRY_MS.
+export const RETRY_MS = 30000;
+export function createRegistrar(deps: {
+  register: (origin: string, db: string, token: string) => Promise<boolean>;
+  remember: (pair: Pair) => Promise<void>;
+  isLogin: (url: string) => boolean;
+  now?: () => number;
+}) {
+  const now = deps.now || Date.now;
+  const session = new Set<string>();
+  const tried = new Map<string, number>();
+  return {
+    // page — загруженный URL, token — текущий токен устройства; currentToken — проверка,
+    // что токен не сменился, пока шёл запрос. Возвращает, ушла ли успешная регистрация.
+    async onPage(url: string, token: string | null, currentToken: () => string | null): Promise<boolean> {
+      if (deps.isLogin(url)) {
+        session.clear();
+        return false;
+      }
+      const page = dbPageOf(url);
+      if (!token || !page) return false;
+      const key = page.origin + '/' + page.db + '|' + token;
+      if (session.has(key)) return false;
+      const at = tried.get(key);
+      if (at !== undefined && now() - at < RETRY_MS) return false;
+      tried.set(key, now());
+      const ok = await deps.register(page.origin, page.db, token);
+      if (!ok || token !== currentToken()) return false;
+      tried.delete(key);
+      session.add(key);
+      await deps.remember({ origin: page.origin, db: page.db, token });
+      return true;
+    },
+    reset(): void {
+      session.clear();
+      tried.clear();
+    },
+  };
+}
+
 // Разрешение спрашиваем один раз за жизнь установки.
 export async function requestOnceIfNeverAsked(): Promise<boolean> {
   try {

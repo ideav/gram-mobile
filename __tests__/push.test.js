@@ -221,3 +221,71 @@ describe('пары (база, токен) и сброс', () => {
     expect(await push.registeredPairs()).toEqual([]);
   });
 });
+
+describe('createRegistrar — когда регистрировать', () => {
+  const page = 'https://ideav.ru/shop/record/1';
+  function make() {
+    const calls = [];
+    const remembered = [];
+    let t = 1000;
+    const results = [];
+    const r = push.createRegistrar({
+      register: async (origin, db, token) => { calls.push([origin, db, token]); return results.length ? results.shift() : true; },
+      remember: async (p) => { remembered.push(p); },
+      isLogin: (u) => /\/start\.html/.test(u),
+      now: () => t,
+    });
+    return { r, calls, remembered, results, tick: (ms) => { t += ms; } };
+  }
+  const cur = (tok) => () => tok;
+
+  test('первая загрузка базы — регистрация и запоминание; повтор в сеансе — без запроса', async () => {
+    const { r, calls, remembered } = make();
+    expect(await r.onPage(page, 'tok', cur('tok'))).toBe(true);
+    expect(await r.onPage('https://ideav.ru/shop/other', 'tok', cur('tok'))).toBe(false);
+    expect(calls).toEqual([['https://ideav.ru', 'shop', 'tok']]);
+    expect(remembered).toEqual([{ origin: 'https://ideav.ru', db: 'shop', token: 'tok' }]);
+  });
+
+  test('выход и вход другого пользователя в ту же базу — регистрация заново', async () => {
+    const { r, calls } = make();
+    await r.onPage(page, 'tok', cur('tok'));      // вошёл A
+    await r.onPage('https://ideav.ru/start.html', 'tok', cur('tok'));   // вышел
+    await r.onPage(page, 'tok', cur('tok'));      // вошёл B
+    expect(calls.length).toBe(2);
+  });
+
+  test('reset (смена пользователя, «Забыли код?») — регистрация заново', async () => {
+    const { r, calls } = make();
+    await r.onPage(page, 'tok', cur('tok'));
+    r.reset();
+    await r.onPage(page, 'tok', cur('tok'));
+    expect(calls.length).toBe(2);
+  });
+
+  test('неудача — повтор не раньше чем через RETRY_MS', async () => {
+    const { r, calls, results, tick } = make();
+    results.push(false);
+    expect(await r.onPage(page, 'tok', cur('tok'))).toBe(false);
+    await r.onPage(page, 'tok', cur('tok'));
+    expect(calls.length).toBe(1);
+    tick(push.RETRY_MS);
+    expect(await r.onPage(page, 'tok', cur('tok'))).toBe(true);
+    expect(calls.length).toBe(2);
+  });
+
+  test('токен сменился, пока шёл запрос, — пара не запоминается', async () => {
+    const { r, remembered } = make();
+    expect(await r.onPage(page, 'old', cur('new'))).toBe(false);
+    expect(remembered).toEqual([]);
+  });
+
+  test('другая база — своя регистрация; нет токена или не страница базы — ничего', async () => {
+    const { r, calls } = make();
+    await r.onPage(page, 'tok', cur('tok'));
+    await r.onPage('https://ideav.ru/crm2', 'tok', cur('tok'));
+    await r.onPage('https://ideav.ru/crm2', null, cur(null));
+    await r.onPage('https://evil.com/shop', 'tok', cur('tok'));
+    expect(calls.map((c) => c[1])).toEqual(['shop', 'crm2']);
+  });
+});
