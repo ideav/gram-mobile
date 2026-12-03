@@ -1,5 +1,6 @@
-// Пуш-уведомления, клиент (#13) по контракту ideav/crm#5797: регистрация токена страницей
-// базы своей сессией, строгий хост URL из пуша, порядок подписок, сборка без Firebase.
+// Пуш-уведомления, клиент (#13) по контракту ideav/crm#5797: регистрация токена нативным
+// кодом сессией WebView (в страницу токен не попадает), пары (база, токен) на каждую базу,
+// строгий хост URL из пуша, порядок подписок, сборка без Firebase.
 import { NativeModules, Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import messaging from '@react-native-firebase/messaging';
@@ -66,85 +67,68 @@ describe('dbPageOf — страница базы, на которой регис
   });
 });
 
-// Скрипт выполняется как в странице: свои fetch и window.ReactNativeWebView.
-async function runScript(responses, opts = {}) {
+// Ответы сервера по очереди; запросы — для проверки адресов и тела формы.
+async function register(responses, opts = {}) {
   const requests = [];
-  const posted = [];
-  const fetch = jest.fn(async (url, opts) => {
-    requests.push({ url, opts });
+  const fetchFn = jest.fn(async (url, init) => {
+    requests.push({ url, init });
     const r = responses.shift();
-    return { status: r.status, json: async () => r.body };
+    if (r instanceof Error) throw r;
+    return { status: r.status, json: async () => { if (r.html) throw new SyntaxError('HTML'); return r.body; } };
   });
-  const window = {
-    location: opts.location || { origin: 'https://ideav.ru', pathname: '/db1/record/5' },
-    ReactNativeWebView: { postMessage: (m) => posted.push(JSON.parse(m)) },
-  };
-  const script = push.registrationScript('https://ideav.ru', 'db1', 'tok-123', 'android', !!opts.revoke);
-  new Function('window', 'fetch', 'URLSearchParams', script)(
-    window, fetch, URLSearchParams,
-  );
-  for (let i = 0; i < 20 && !posted.length; i++) await new Promise((r) => setTimeout(r, 0));
-  return { requests, posted };
+  const ok = await push.registerToken(opts.origin || 'https://ideav.ru', opts.db || 'db1', 'tok-123', 'android', !!opts.revoke, fetchFn);
+  const form = requests[1] ? new URLSearchParams(requests[1].init.body) : null;
+  return { ok, requests, form };
 }
 
-describe('registrationScript — регистрация сессией страницы', () => {
-  test('xsrf → POST _push_token; {"ok":true} — успех', async () => {
-    const { requests, posted } = await runScript([
+describe('registerToken — регистрация из нативного кода сессией WebView', () => {
+  test('xsrf → POST _push_token на хосте и в базе; {"ok":true} — успех', async () => {
+    const { ok, requests, form } = await register([
       { status: 200, body: { _xsrf: 'X1' } },
       { status: 200, body: { ok: true } },
     ]);
-    expect(requests[0].url).toBe('/db1/xsrf?JSON');
-    expect(requests[1].url).toBe('/db1/_push_token?JSON');
-    expect(requests[1].opts.method).toBe('POST');
-    expect(requests.every((r) => r.opts.redirect === 'manual')).toBe(true);
-    const form = requests[1].opts.body;
-    expect([form.get('_xsrf'), form.get('token'), form.get('platform')]).toEqual(['X1', 'tok-123', 'android']);
-    expect(posted).toEqual([{ type: 'push.registered', origin: 'https://ideav.ru', db: 'db1', token: 'tok-123', revoke: false, ok: true }]);
+    expect(ok).toBe(true);
+    expect(requests.map((r) => r.url)).toEqual(['https://ideav.ru/db1/xsrf?JSON', 'https://ideav.ru/db1/_push_token?JSON']);
+    expect(requests[1].init.method).toBe('POST');
+    expect(requests.every((r) => r.init.credentials === 'include')).toBe(true);
+    expect([form.get('_xsrf'), form.get('token'), form.get('platform'), form.get('revoke')]).toEqual(['X1', 'tok-123', 'android', null]);
   });
 
   test('revoke: форма с revoke=1 без platform', async () => {
-    const { requests, posted } = await runScript([
+    const { ok, form } = await register([
       { status: 200, body: { _xsrf: 'X1' } },
       { status: 200, body: { ok: true } },
     ], { revoke: true });
-    const form = requests[1].opts.body;
+    expect(ok).toBe(true);
     expect([form.get('revoke'), form.get('platform')]).toEqual(['1', null]);
-    expect(posted[0]).toMatchObject({ revoke: true, ok: true });
   });
 
   test.each([
-    [{ origin: 'https://x.ideav.ru', pathname: '/db1/' }],
-    [{ origin: 'https://ai.ideav.online', pathname: '/db1/' }],
-    [{ origin: 'https://ideav.ru', pathname: '/db10/x' }],
-    [{ origin: 'https://ideav.ru', pathname: '/other/db1/' }],
-  ])('открыта другая страница (%o) — запросов нет, неуспех', async (location) => {
-    const { requests, posted } = await runScript([], { location });
+    ['https://evil.com', 'db1'],
+    ['https://x.ideav.ru', 'db1'],
+    ['https://ideav.ru', 'start.html'],
+    ['https://ideav.ru', '../x'],
+  ])('чужой хост или не база (%s, %s) — запросов нет, неуспех', async (origin, db) => {
+    const { ok, requests } = await register([], { origin, db });
+    expect(ok).toBe(false);
     expect(requests).toEqual([]);
-    expect(posted[0].ok).toBe(false);
   });
 
-  test('путь ровно /db1 — своя база', async () => {
-    const { requests } = await runScript([{ status: 0, body: null }], { location: { origin: 'https://ideav.ru', pathname: '/db1' } });
+  test('редирект на вход (HTML вместо JSON) — неуспех, POST не уходит', async () => {
+    const { ok, requests } = await register([{ status: 200, html: true }]);
+    expect(ok).toBe(false);
     expect(requests.length).toBe(1);
   });
 
-  test('редирект на вход (manual → status 0) — неуспех', async () => {
-    const { posted } = await runScript([{ status: 0, body: null }]);
-    expect(posted[0].ok).toBe(false);
+  test('ответ без ok:true (403 JSON, ok:1), сеть упала — неуспех', async () => {
+    expect((await register([{ status: 200, body: { _xsrf: 'X1' } }, { status: 403, body: { error: 'x' } }])).ok).toBe(false);
+    expect((await register([{ status: 200, body: { _xsrf: 'X1' } }, { status: 200, body: { ok: 1 } }])).ok).toBe(false);
+    expect((await register([new Error('network')])).ok).toBe(false);
   });
 
-  test('ответ без ok:true (403 JSON, ok:false) — неуспех', async () => {
-    let r = await runScript([{ status: 200, body: { _xsrf: 'X1' } }, { status: 403, body: { error: 'x' } }]);
-    expect(r.posted[0].ok).toBe(false);
-    r = await runScript([{ status: 200, body: { _xsrf: 'X1' } }, { status: 200, body: { ok: 1 } }]);
-    expect(r.posted[0].ok).toBe(false);
-  });
-
-  test('сообщение страницы разбирается, чужое — null', () => {
-    expect(push.parseRegistered('{"type":"push.registered","origin":"https://ideav.ru","db":"db1","token":"t","ok":true}'))
-      .toEqual({ origin: 'https://ideav.ru', db: 'db1', token: 't', revoke: false, ok: true });
-    expect(push.parseRegistered('{"type":"speech.start"}')).toBeNull();
-    expect(push.parseRegistered('__pullToRefresh')).toBeNull();
+  test('в страницу токен не передаётся: скрипта регистрации для injectJavaScript нет', () => {
+    expect(push.registrationScript).toBeUndefined();
+    expect(push.parseRegistered).toBeUndefined();
   });
 });
 
@@ -195,29 +179,45 @@ describe('initializePush', () => {
   });
 });
 
-describe('последняя пара (база, токен) и сброс', () => {
+describe('пары (база, токен) и сброс', () => {
   const a = { origin: 'https://ideav.ru', db: 'shop', token: 'tok' };
   const b = { origin: 'https://ideav.ru', db: 'crm2', token: 'tok' };
-  test('помнится только последняя пара: возврат в прежнюю базу — снова регистрация', async () => {
+  test('помнятся все базы: возврат в прежнюю базу — без повторной регистрации', async () => {
     await push.rememberPair(a);
-    expect(push.samePair(await push.lastPair(), a)).toBe(true);
     await push.rememberPair(b);
-    expect(push.samePair(await push.lastPair(), b)).toBe(true);
-    expect(push.samePair(await push.lastPair(), a)).toBe(false);
+    expect(await push.isRegistered(a)).toBe(true);
+    expect(await push.isRegistered(b)).toBe(true);
+    expect(await push.registeredPairs()).toEqual([a, b]);
   });
-  test('forgetPairs очищает; мусор в хранилище — null', async () => {
+  test('новый токен той же базы заменяет прежний', async () => {
+    await push.rememberPair(a);
+    await push.rememberPair({ ...a, token: 'tok2' });
+    expect(await push.registeredPairs()).toEqual([{ ...a, token: 'tok2' }]);
+    expect(await push.isRegistered(a)).toBe(false);
+  });
+  test('прежний формат (одна пара в push.lastPair) читается', async () => {
+    await AsyncStorage.setItem('push.lastPair', JSON.stringify(a));
+    expect(await push.registeredPairs()).toEqual([a]);
+    await push.rememberPair(b);
+    expect(await push.registeredPairs()).toEqual([a, b]);
+    expect(await AsyncStorage.getItem('push.lastPair')).toBeNull();
+  });
+  test('forgetPairs очищает; мусор в хранилище — пусто', async () => {
     await push.rememberPair(a);
     await push.forgetPairs();
-    expect(await push.lastPair()).toBeNull();
-    await AsyncStorage.setItem('push.lastPair', '{"db":1}');
-    expect(await push.lastPair()).toBeNull();
+    expect(await push.registeredPairs()).toEqual([]);
+    await AsyncStorage.setItem('push.pairs', '{"db":1}');
+    expect(await push.registeredPairs()).toEqual([]);
+    await AsyncStorage.setItem('push.pairs', '[{"db":1},' + JSON.stringify(a) + ']');
+    expect(await push.registeredPairs()).toEqual([a]);
   });
-  test('dropToken: deleteToken, новый токен, память о регистрации пуста', async () => {
+  test('dropToken: deleteToken, новый токен, память о регистрациях пуста', async () => {
     state.token = 'old';
     state.nextToken = 'new';
     await push.rememberPair({ origin: 'https://ideav.ru', db: 'db1', token: 'old' });
+    await push.rememberPair({ origin: 'https://ideav.ru', db: 'db2', token: 'old' });
     expect(await push.dropToken()).toBe('new');
     expect(state.calls).toContain('deleteToken');
-    expect(await push.lastPair()).toBeNull();
+    expect(await push.registeredPairs()).toEqual([]);
   });
 });

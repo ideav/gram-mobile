@@ -1,11 +1,12 @@
 // Пуш-уведомления, клиент (#13). Контракт с сервером — комментарий в ideav/crm#5797 (29.11).
 //
-// Токен регистрирует сама страница базы своей сессией: после загрузки
-// https://<хост>/<db>/… приложение внедряет скрипт (registrationScript), он берёт
-// _xsrf и шлёт POST /<db>/_push_token. Успех — только ответ {"ok":true}; результат
-// страница возвращает сообщением {"type":"push.registered",…}. У токена на сервере одна
-// строка (последняя регистрация переносит его), поэтому клиент помнит только последнюю
-// зарегистрированную пару (база, токен) и регистрирует заново при смене базы.
+// Токен регистрирует приложение из нативного кода сессией WebView: после загрузки
+// https://<хост>/<db>/… — GET /<db>/xsrf?JSON и POST /<db>/_push_token (registerToken).
+// В страницу токен не передаётся: страница базы — код её владельца, токен из неё можно
+// было бы зарегистрировать в чужой базе и слать на устройство пуши с любым текстом.
+// Успех — только ответ {"ok":true}. На сервере строка на пару (токен, база): устройство
+// получает пуши из каждой базы, где входили, поэтому клиент помнит все зарегистрированные
+// пары (registeredPairs) и при выходе отзывает каждую.
 //
 // Пуши включены, только если сборка с Firebase (GramNative.push, flavor integram):
 // без него ни разрешение не спрашивается, ни Firebase не трогается.
@@ -16,8 +17,11 @@ import { APP_DOMAINS } from '../config/Links';
 import { isLoginUrl } from '../pin/gate';
 
 const KEY_PERMISSION_ASKED = 'push.permissionAsked';
-const KEY_REGISTERED = 'push.lastPair';
-export const REGISTERED_MESSAGE = 'push.registered';
+const KEY_PAIRS = 'push.pairs';
+const KEY_LEGACY_PAIR = 'push.lastPair';   // одна пара — формат до регистрации на (токен, база)
+const MAX_PAIRS = 50;
+
+export type Pair = { origin: string; db: string; token: string };
 
 export function pushEnabled(): boolean {
   const g = NativeModules.GramNative;
@@ -45,69 +49,74 @@ export function dbPageOf(url: unknown): { origin: string; db: string } | null {
   return m ? { origin: m[1].toLowerCase(), db: m[2] } : null;
 }
 
-// Скрипт для injectJavaScript: регистрация (revoke — отзыв) токена сессией страницы.
-// Выполняется, только если открыт тот же хост и та же база, для которых он собран
-// (между выбором страницы и внедрением WebView мог уйти на другую).
-// redirect:'manual' — ответ 302 на страницу входа не считается успехом.
-export function registrationScript(
+// Регистрация (revoke — отзыв) токена в базе. Cookie сессии — общие с WebView (на
+// Android сеть React Native и WebView делят CookieManager). Только хост приложения и
+// путь базы (dbPageOf). Успех — только {"ok":true}: редирект на вход отдаёт HTML, его
+// JSON не разбирается — неуспех.
+export async function registerToken(
   origin: string, db: string, token: string, platform: string, revoke = false,
-): string {
-  const p = JSON.stringify({ origin, db, token, platform, revoke });
-  return `(function(p){
-  var post = function(m){ window.ReactNativeWebView && window.ReactNativeWebView.postMessage(JSON.stringify(m)); };
-  var done = function(ok){ post({ type: '${REGISTERED_MESSAGE}', origin: p.origin, db: p.db, token: p.token, revoke: p.revoke, ok: ok }); };
-  var base = '/' + p.db + '/';
-  var loc = window.location || {};
-  var path = String(loc.pathname || '');
-  if (String(loc.origin || '').toLowerCase() !== p.origin || (path + '/').indexOf(base) !== 0) return done(false);
-  fetch(base + 'xsrf?JSON', { credentials: 'same-origin', redirect: 'manual' })
-    .then(function(r){ return r.status === 200 ? r.json() : null; })
-    .then(function(x){
-      if (!x || !x._xsrf) return done(false);
-      var f = new URLSearchParams();
-      f.append('_xsrf', x._xsrf); f.append('token', p.token);
-      if (p.revoke) f.append('revoke', '1'); else f.append('platform', p.platform);
-      return fetch(base + '_push_token?JSON', { method: 'POST', body: f, credentials: 'same-origin', redirect: 'manual' })
-        .then(function(r){ return r.status === 200 ? r.json() : null; })
-        .then(function(j){ done(!!(j && j.ok === true)); });
-    })
-    .catch(function(){ done(false); });
-})(${p}); true;`;
-}
-
-// Сообщение страницы об исходе регистрации или null (чужое сообщение).
-export function parseRegistered(data: unknown):
-  { origin: string; db: string; token: string; revoke: boolean; ok: boolean } | null {
-  if (typeof data !== 'string' || data.indexOf(REGISTERED_MESSAGE) < 0) return null;
-  let m: any;
-  try { m = JSON.parse(data); } catch { return null; }
-  if (!m || m.type !== REGISTERED_MESSAGE || typeof m.origin !== 'string' || typeof m.db !== 'string'
-    || typeof m.token !== 'string') return null;
-  return { origin: m.origin, db: m.db, token: m.token, revoke: m.revoke === true, ok: m.ok === true };
-}
-
-// Последняя зарегистрированная пара: { origin, db, token } или null.
-export async function lastPair(): Promise<{ origin: string; db: string; token: string } | null> {
+  fetchFn: (url: string, init?: any) => Promise<any> = fetch,
+): Promise<boolean> {
+  if (!dbPageOf(origin + '/' + db) || !token) return false;
+  const base = origin + '/' + db + '/';
   try {
-    const v = JSON.parse((await AsyncStorage.getItem(KEY_REGISTERED)) || 'null');
-    return v && typeof v.origin === 'string' && typeof v.db === 'string' && typeof v.token === 'string' ? v : null;
+    const x = await fetchFn(base + 'xsrf?JSON', { credentials: 'include' });
+    if (!x || x.status !== 200) return false;
+    const xj: any = await x.json();
+    if (!xj || typeof xj._xsrf !== 'string' || !xj._xsrf) return false;
+    const body = '_xsrf=' + encodeURIComponent(xj._xsrf) + '&token=' + encodeURIComponent(token)
+      + (revoke ? '&revoke=1' : '&platform=' + encodeURIComponent(platform));
+    const r = await fetchFn(base + '_push_token?JSON', {
+      method: 'POST', credentials: 'include', body,
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    });
+    if (!r || r.status !== 200) return false;
+    const j: any = await r.json();
+    return !!(j && j.ok === true);
   } catch {
-    return null;
+    return false;
   }
 }
 
-export async function rememberPair(pair: { origin: string; db: string; token: string }): Promise<void> {
-  try {
-    await AsyncStorage.setItem(KEY_REGISTERED, JSON.stringify(pair));
-  } catch { /* регистрация просто повторится */ }
+function validPair(v: any): v is Pair {
+  return !!v && typeof v.origin === 'string' && typeof v.db === 'string' && typeof v.token === 'string';
 }
 
-export function samePair(a: { origin: string; db: string; token: string } | null, b: { origin: string; db: string; token: string }): boolean {
+// Зарегистрированные пары (база, токен); прежний формат — одна пара.
+export async function registeredPairs(): Promise<Pair[]> {
+  try {
+    const raw = await AsyncStorage.getItem(KEY_PAIRS);
+    if (raw !== null) {
+      const v = JSON.parse(raw);
+      return Array.isArray(v) ? v.filter(validPair) : [];
+    }
+    const legacy = JSON.parse((await AsyncStorage.getItem(KEY_LEGACY_PAIR)) || 'null');
+    return validPair(legacy) ? [legacy] : [];
+  } catch {
+    return [];
+  }
+}
+
+export function samePair(a: Pair | null, b: Pair): boolean {
   return !!a && a.origin === b.origin && a.db === b.db && a.token === b.token;
 }
 
+export async function isRegistered(pair: Pair): Promise<boolean> {
+  return (await registeredPairs()).some((p) => samePair(p, pair));
+}
+
+// Пара запоминается; прежний токен той же базы заменяется (у базы одна запись).
+export async function rememberPair(pair: Pair): Promise<void> {
+  try {
+    const list = (await registeredPairs()).filter((p) => !(p.origin === pair.origin && p.db === pair.db));
+    list.push(pair);
+    await AsyncStorage.setItem(KEY_PAIRS, JSON.stringify(list.slice(-MAX_PAIRS)));
+    await AsyncStorage.removeItem(KEY_LEGACY_PAIR);
+  } catch { /* регистрация просто повторится */ }
+}
+
 export async function forgetPairs(): Promise<void> {
-  try { await AsyncStorage.removeItem(KEY_REGISTERED); } catch { /* регистрация просто повторится */ }
+  try { await AsyncStorage.multiRemove([KEY_PAIRS, KEY_LEGACY_PAIR]); } catch { /* регистрация просто повторится */ }
 }
 
 // Разрешение спрашиваем один раз за жизнь установки.
@@ -178,11 +187,11 @@ export async function initializePush(
 }
 
 // «Забыли код?» и исчерпание попыток PIN: токен устройства уничтожается в FCM
-// (сервер удалит строку по UNREGISTERED), память о регистрациях — тоже. Без сети
-// deleteToken не проходит, поэтому до сброса сессии регистрацию отзывает страница (revoke).
+// (сервер удалит строки по UNREGISTERED), память о регистрациях — тоже. Без сети
+// deleteToken не проходит, поэтому до сброса сессии регистрации отзываются (registerToken, revoke).
 // Возвращает новый токен устройства (его регистрирует следующий вход) или null.
 export async function dropToken(): Promise<string | null> {
-  try { await AsyncStorage.removeItem(KEY_REGISTERED); } catch { /* ниже всё равно */ }
+  await forgetPairs();
   if (!pushEnabled()) return null;
   try { await messaging().deleteToken(); } catch { /* нет сети — остаётся отзыв страницей */ }
   try { return (await messaging().getToken()) || null; } catch { return null; }
