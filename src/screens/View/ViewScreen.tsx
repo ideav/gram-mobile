@@ -15,7 +15,7 @@ import {
 } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import WebView from "react-native-webview";
-import APP_LINK, { externalUrlToOpen } from "../../config/Links";
+import APP_LINK, { externalUrlToOpen, isWebUrl } from "../../config/Links";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import PinScreen from "../../pin/PinScreen";
 import PinSetupSheet from "../../pin/PinSetupSheet";
@@ -120,7 +120,9 @@ function buildStamp() {
 const ViewScreen = ({ route, navigation }) => {
   const { initialUrl } = route.params;
   const source = { uri: APP_LINK };
-  const [currentUrl, setCurrentUrl] = React.useState({ uri: '' });
+  // null = стартовый адрес ещё не выбран (диплинк / lastUrl / APP_LINK): WebView
+  // до этого не рендерится — с пустым source он уходит на about:blank (гм #34).
+  const [currentUrl, setCurrentUrl] = React.useState<{ uri: string } | null>(null);
   const [canGoBack, setCanGoBack] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
   const insets = useSafeAreaInsets();
@@ -285,7 +287,7 @@ const ViewScreen = ({ route, navigation }) => {
   const attemptOffline = React.useCallback((failedUrl?: string) => {
     setRefreshing(false);
     if (offlineRef.current) return;
-    const target = failedUrl || currentUrl.uri || '';
+    const target = failedUrl || currentUrl?.uri || '';
     if (!target || isLoginUrl(target)) return;
     const page = push.dbPageOf(target);
     if (!page) return;
@@ -296,7 +298,7 @@ const ViewScreen = ({ route, navigation }) => {
       setFlushNote(null);
       drafts.listDrafts(page.origin, page.db).then(setQueue);
     });
-  }, [currentUrl.uri]);
+  }, [currentUrl?.uri]);
 
   const retryOnline = React.useCallback(() => {
     closeOffline();
@@ -394,12 +396,8 @@ const ViewScreen = ({ route, navigation }) => {
       setCurrentUrl({ uri: initialUrl });
     } else {
       AsyncStorage.getItem('lastUrl').then(lastUrl => {
-        if (!lastUrl || lastUrl === 'about:blank') {
-          setCurrentUrl(source);
-        } else {
-          setCurrentUrl({ uri: lastUrl });
-        }
-      })
+        setCurrentUrl(isWebUrl(lastUrl) ? { uri: lastUrl } : source);
+      }, () => setCurrentUrl(source))
     }
   }, [route]);
 
@@ -425,7 +423,7 @@ const ViewScreen = ({ route, navigation }) => {
       );
 
       return () => subscription.remove();
-    }, [currentUrl.uri])
+    }, [currentUrl?.uri])
   );
 
   const reload = React.useCallback(() => {
@@ -483,7 +481,7 @@ const ViewScreen = ({ route, navigation }) => {
     else if (req.type === 'speech.stop') GramNative?.stopSpeech();
   }, [reload, startSpeech, handleFlush]);
 
-  const webView = (
+  const webView = currentUrl && (
     <WebView
       source={currentUrl}
       ref={webViewRef}
@@ -492,7 +490,9 @@ const ViewScreen = ({ route, navigation }) => {
         // console.log(e.nativeEvent.url);
       }}
       onNavigationStateChange={async (e) => {
-        // console.log('aaa', e.url);
+        // about:blank / data: и пр. не становятся source и не запоминаются:
+        // запоздалое событие такой навигации перебивало стартовую страницу (гм #34)
+        if (!isWebUrl(e.url)) return;
         setCurrentUrl({ uri: e.url });
         // сессия сервера истекла — страница входа; замок снимаем, нужен полный вход (#12)
         if (lockedRef.current && isLoginUrl(e.url)) unlock();

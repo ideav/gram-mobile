@@ -52,5 +52,12 @@ const externalUrlToOpen = (url) => {
   return null;
 };
 
-export { LINKS, APP_DOMAINS, isAppUrl, isOauthUrl, externalUrlToOpen };
+// Адрес, который можно отдать WebView как source и запомнить в lastUrl: только
+// http(s). Пустой source и about:blank — источник белого экрана (гм #34): на
+// первом запуске WebView уходит на about:blank, событие этой навигации
+// приходит после стартового адреса и через onNavigationStateChange перебивает
+// его; после перезапуска lastUrl = about:blank отбрасывался — «чинится перезапуском».
+const isWebUrl = (url) => typeof url === 'string' && /^https?:\/\/[^/]/i.test(url);
+
+export { LINKS, APP_DOMAINS, isAppUrl, isOauthUrl, externalUrlToOpen, isWebUrl };
 export default APP_LINK;
