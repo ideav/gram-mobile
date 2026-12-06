@@ -1,4 +1,4 @@
-import { isAppUrl, isOauthUrl, externalUrlToOpen } from '../src/config/Links';
+import { isAppUrl, isOauthUrl, externalUrlToOpen, isWebUrl } from '../src/config/Links';
 
 describe('isAppUrl — домены приложения (#11)', () => {
   test('оба домена и пути', () => {
@@ -77,5 +77,18 @@ describe('OAuth Яндекса — внутри WebView (#31)', () => {
     expect(externalUrlToOpen('https://id.vk.com/')).toBe('https://id.vk.com/');
     expect(externalUrlToOpen('https://yandex.com/')).toBe('https://yandex.com/');
     expect(externalUrlToOpen('https://example.com/page')).toBe('https://example.com/page');
+  });
+});
+
+describe('isWebUrl — что можно сделать source WebView и lastUrl (гм #34)', () => {
+  test('http(s) — да', () => {
+    expect(isWebUrl('https://ideav.ru/start.html')).toBe(true);
+    expect(isWebUrl('http://ideav.ru/db1')).toBe(true);
+  });
+
+  test('пусто, about:blank и прочие схемы — нет', () => {
+    for (const u of [null, undefined, '', 'about:blank', 'data:text/html,x', 'blob:https://ideav.ru/1', 'https://', 'file:///a']) {
+      expect(isWebUrl(u)).toBe(false);
+    }
   });
 });
