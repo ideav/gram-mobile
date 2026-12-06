@@ -1,6 +1,8 @@
-// Настройка быстрого входа (#12): установка/смена кода, порог блокировки,
-// выключение. Открывается долгим нажатием на штамп сборки в правом нижнем углу
-// (нативная точка входа; позже веб-интерфейс сможет звать её через postMessage).
+// Настройки приложения. Быстрый вход (#12): установка/смена кода, порог блокировки,
+// выключение. Уведомления (#13): «не слать пуши» из открытой базы — секция видна, только
+// если сборка с пушами и открыта страница базы (pushDb). Открывается долгим нажатием на
+// штамп сборки в правом нижнем углу (нативная точка входа; позже веб-интерфейс сможет звать
+// её через postMessage).
 import React, { useEffect, useState } from 'react';
 import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { THRESHOLD_CHOICES } from './gate';
@@ -14,7 +16,11 @@ export const PinSetupSheet = ({
   onSetPin,
   onDisable,
   onSetThreshold,
-}) => {
+  pushDb = null,
+  pushMuted = null,
+  pushBusy = false,
+  onPushMute = (_muted: boolean | null) => {},
+}: any) => {
   const [changing, setChanging] = useState(false);
   const [step, setStep] = useState('enter');
   const [digits, setDigits] = useState('');
@@ -55,7 +61,39 @@ export const PinSetupSheet = ({
     }
   };
 
-  const entering = !pinOn || changing;
+  // без кода лист открывается сразу на вводе кода, если больше настраивать нечего
+  const entering = changing || (!pinOn && !pushDb);
+
+  const startEntering = () => { setChanging(true); setStep('enter'); setDigits(''); setFirstPin(''); };
+
+  const pushSection = pushDb ? (
+    <>
+      <Text style={s.section}>Уведомления из базы {pushDb}</Text>
+      {pushMuted === null ? (
+        <>
+          <Text style={s.note}>{pushBusy ? 'Загрузка…' : 'Не удалось узнать: нет сети или не выполнен вход'}</Text>
+          {pushBusy ? null : (
+            <TouchableOpacity style={s.btn} onPress={() => onPushMute(null)}>
+              <Text style={s.btnText}>Повторить</Text>
+            </TouchableOpacity>
+          )}
+        </>
+      ) : (
+        <View style={s.row}>
+          {[false, true].map((m) => (
+            <TouchableOpacity
+              key={String(m)}
+              disabled={pushBusy}
+              style={[s.chip, m === pushMuted && s.chipOn]}
+              onPress={() => { if (m !== pushMuted) onPushMute(m); }}
+            >
+              <Text style={[s.chipText, m === pushMuted && s.chipTextOn]}>{m ? 'Не присылать' : 'Присылать'}</Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      )}
+    </>
+  ) : null;
 
   return (
     <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
@@ -83,6 +121,17 @@ export const PinSetupSheet = ({
                 </TouchableOpacity>
               </View>
             </>
+          ) : !pinOn ? (
+            <>
+              <Text style={s.title}>Быстрый вход выключен</Text>
+              <TouchableOpacity style={s.btn} onPress={startEntering}>
+                <Text style={s.btnText}>Включить код</Text>
+              </TouchableOpacity>
+              {pushSection}
+              <TouchableOpacity style={[s.btn, s.btnGhost]} onPress={onClose}>
+                <Text style={s.btnText}>Закрыть</Text>
+              </TouchableOpacity>
+            </>
           ) : (
             <>
               <Text style={s.title}>Быстрый вход включён</Text>
@@ -99,12 +148,13 @@ export const PinSetupSheet = ({
                   </TouchableOpacity>
                 ))}
               </View>
-              <TouchableOpacity style={s.btn} onPress={() => { setChanging(true); setStep('enter'); setDigits(''); setFirstPin(''); }}>
+              <TouchableOpacity style={s.btn} onPress={startEntering}>
                 <Text style={s.btnText}>Сменить код</Text>
               </TouchableOpacity>
               <TouchableOpacity style={s.btn} onPress={onDisable}>
                 <Text style={s.btnText}>Выключить код</Text>
               </TouchableOpacity>
+              {pushSection}
               <TouchableOpacity style={[s.btn, s.btnGhost]} onPress={onClose}>
                 <Text style={s.btnText}>Закрыть</Text>
               </TouchableOpacity>
@@ -123,6 +173,7 @@ const s = StyleSheet.create({
   digits: { fontSize: 28, letterSpacing: 6, marginBottom: 6 },
   error: { height: 18, color: '#a33' },
   note: { color: '#666', marginVertical: 4 },
+  section: { fontSize: 15, fontWeight: '600', marginTop: 18 },
   pad: { flexDirection: 'row', flexWrap: 'wrap', width: 240, justifyContent: 'center', marginTop: 8 },
   key: { width: 80, height: 56, alignItems: 'center', justifyContent: 'center' },
   keyText: { fontSize: 24, color: '#222' },

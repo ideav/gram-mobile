@@ -132,6 +132,46 @@ describe('registerToken — регистрация из нативного ко�
   });
 });
 
+// «Не слать пуши» (#13): mute=1|0|get тем же путём, токен не нужен.
+async function mute(mode, responses, opts = {}) {
+  const requests = [];
+  const fetchFn = jest.fn(async (url, init) => {
+    requests.push({ url, init });
+    const r = responses.shift();
+    if (r instanceof Error) throw r;
+    return { status: r.status, json: async () => { if (r.html) throw new SyntaxError('HTML'); return r.body; } };
+  });
+  const res = await push.pushMute(opts.origin || 'https://ideav.ru', opts.db || 'db1', mode, fetchFn);
+  const form = requests[1] ? new URLSearchParams(requests[1].init.body) : null;
+  return { res, requests, form };
+}
+
+describe('pushMute — «не слать пуши» из базы', () => {
+  test.each([['1', true], ['0', false], ['get', true]])('mute=%s → POST _push_token, ответ mute=%s', async (mode, muted) => {
+    const { res, requests, form } = await mute(mode, [
+      { status: 200, body: { _xsrf: 'X1' } },
+      { status: 200, body: { ok: true, mute: muted } },
+    ]);
+    expect(res).toBe(muted);
+    expect(requests[1].url).toBe('https://ideav.ru/db1/_push_token?JSON');
+    expect(requests[1].init.method).toBe('POST');
+    expect([form.get('_xsrf'), form.get('mute'), form.get('token')]).toEqual(['X1', mode, null]);
+  });
+
+  test('нет ответа сервера, вход, ошибка, ответ без mute — null', async () => {
+    expect((await mute('1', [new Error('network')])).res).toBeNull();
+    expect((await mute('1', [{ status: 200, html: true }])).res).toBeNull();
+    expect((await mute('1', [{ status: 200, body: { _xsrf: 'X1' } }, { status: 400, body: { error: 'x' } }])).res).toBeNull();
+    expect((await mute('get', [{ status: 200, body: { _xsrf: 'X1' } }, { status: 200, body: { ok: true } }])).res).toBeNull();
+  });
+
+  test('чужой хост — запросов нет', async () => {
+    const { res, requests } = await mute('1', [], { origin: 'https://evil.com' });
+    expect(res).toBeNull();
+    expect(requests).toEqual([]);
+  });
+});
+
 describe('initializePush', () => {
   test('сборка без Firebase — ни разрешения, ни вызовов Firebase', async () => {
     NativeModules.GramNative = { push: false };

@@ -207,6 +207,29 @@ const ViewScreen = ({ route, navigation }) => {
     await pushRegistrarRef.current.onPage(loadedUrlRef.current, pushTokenRef.current, () => pushTokenRef.current);
   }, []);
 
+  // «Не слать пуши» из открытой базы (#13) — секция листа настроек. База берётся на момент
+  // открытия листа; muted null — состояние неизвестно (грузится или сервер не ответил).
+  const [pushPage, setPushPage] = React.useState<{ origin: string; db: string } | null>(null);
+  const [pushMuted, setPushMuted] = React.useState<boolean | null>(null);
+  const [pushBusy, setPushBusy] = React.useState(false);
+  const pushMuteReq = React.useRef(0);
+  const applyPushMute = React.useCallback(async (page, mode: '1' | '0' | 'get') => {
+    const req = ++pushMuteReq.current;
+    setPushBusy(true);
+    const muted = await push.pushMute(page.origin, page.db, mode);
+    if (req !== pushMuteReq.current) return;
+    setPushMuted(muted);
+    setPushBusy(false);
+  }, []);
+  useEffect(() => {
+    if (!setupOpen) return;
+    const page = push.pushEnabled() ? push.dbPageOf(loadedUrlRef.current) : null;
+    setPushPage(page);
+    setPushMuted(null);
+    if (page) applyPushMute(page, 'get');
+    else { pushMuteReq.current++; setPushBusy(false); }
+  }, [setupOpen, applyPushMute]);
+
   // Offline-режим (#5798): кэш снапшота роли снимает страница базы (same-origin,
   // offlineScripts), очередь черновиков хранится локально (drafts) и сливается
   // страницей через /{db}/_m_batch при появлении сети. Все обращения к серверу —
@@ -607,6 +630,10 @@ const ViewScreen = ({ route, navigation }) => {
           await pinStorage.setThresholdMin(m);
           setThresholdMin(m);
         }}
+        pushDb={pushPage ? pushPage.db : null}
+        pushMuted={pushMuted}
+        pushBusy={pushBusy}
+        onPushMute={(m) => { if (pushPage) applyPushMute(pushPage, m === null ? 'get' : m ? '1' : '0'); }}
       />
     </View>
   );
