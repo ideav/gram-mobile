@@ -10,7 +10,12 @@
 //
 // Пуши включены, только если сборка с Firebase (GramNative.push, flavor integram):
 // без него ни разрешение не спрашивается, ни Firebase не трогается.
-import messaging from '@react-native-firebase/messaging';
+// Модульный API (RNFB v22+): в v26 экспорта по умолчанию нет, и прежний вызов
+// messaging() падал «undefined is not a function» — токен не получался (gm #38).
+import {
+  AuthorizationStatus, deleteToken, getInitialNotification, getMessaging, getToken,
+  onMessage, onNotificationOpenedApp, onTokenRefresh, requestPermission,
+} from '@react-native-firebase/messaging';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Alert, NativeModules, PermissionsAndroid, Platform } from 'react-native';
 import { APP_DOMAINS } from '../config/Links';
@@ -218,9 +223,9 @@ export async function requestOnceIfNeverAsked(): Promise<boolean> {
       );
       granted = res === PermissionsAndroid.RESULTS.GRANTED;
     } else {
-      const auth = await messaging().requestPermission();
-      granted = auth === messaging.AuthorizationStatus.AUTHORIZED ||
-        auth === messaging.AuthorizationStatus.PROVISIONAL;
+      const auth = await requestPermission(getMessaging());
+      granted = auth === AuthorizationStatus.AUTHORIZED ||
+        auth === AuthorizationStatus.PROVISIONAL;
     }
     await AsyncStorage.setItem(KEY_PERMISSION_ASKED, '1');
     return granted;
@@ -262,10 +267,10 @@ export async function initializePush(
     const url = extractUrlFromNotification(n);
     if (url) onOpenUrl(url);
   };
-  await step(() => messaging().onNotificationOpenedApp(open));
-  await step(async () => open(await messaging().getInitialNotification()));
-  await step(() => messaging().onMessage(async (n) => showForeground(n, onOpenUrl)));
-  await step(() => messaging().onTokenRefresh((t) => { if (t) onToken(t); }));
+  await step(() => onNotificationOpenedApp(getMessaging(), open));
+  await step(async () => open(await getInitialNotification(getMessaging())));
+  await step(() => onMessage(getMessaging(), async (n) => showForeground(n, onOpenUrl)));
+  await step(() => onTokenRefresh(getMessaging(), (t) => { if (t) onToken(t); }));
   await step(async () => {
     const granted = await requestOnceIfNeverAsked();
     diag.permission = granted ? 'есть' : 'нет';
@@ -275,7 +280,7 @@ export async function initializePush(
   });
   diag.token = 'запрашивается';
   try {
-    const t = await messaging().getToken();
+    const t = await getToken(getMessaging());
     diag.token = t ? 'получен …' + t.slice(-6) : 'пустой';
     if (t) onToken(t);
   } catch (e) {
@@ -291,6 +296,6 @@ export async function initializePush(
 export async function dropToken(): Promise<string | null> {
   await forgetPairs();
   if (!pushEnabled()) return null;
-  try { await messaging().deleteToken(); } catch { /* нет сети — остаётся отзыв страницей */ }
-  try { return (await messaging().getToken()) || null; } catch { return null; }
+  try { await deleteToken(getMessaging()); } catch { /* нет сети — остаётся отзыв страницей */ }
+  try { return (await getToken(getMessaging())) || null; } catch { return null; }
 }

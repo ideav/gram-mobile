@@ -3,10 +3,10 @@
 // строгий хост URL из пуша, порядок подписок, сборка без Firebase.
 import { NativeModules, Alert } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import messaging from '@react-native-firebase/messaging';
+import { __state } from '@react-native-firebase/messaging';
 import * as push from '../src/push/push';
 
-const state = messaging.__state;
+const state = __state;
 const resetMessaging = () => {
   state.token = null;
   state.initial = null;
