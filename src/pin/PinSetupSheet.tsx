@@ -20,6 +20,7 @@ export const PinSetupSheet = ({
   pushMuted = null,
   pushBusy = false,
   onPushMute = (_muted: boolean | null) => {},
+  pushInfo = '',
 }: any) => {
   const [changing, setChanging] = useState(false);
   const [step, setStep] = useState('enter');
@@ -160,6 +161,7 @@ export const PinSetupSheet = ({
               </TouchableOpacity>
             </>
           )}
+          {pushInfo ? <Text style={s.diag} selectable>{pushInfo}</Text> : null}
         </View>
       </View>
     </Modal>
@@ -173,6 +175,7 @@ const s = StyleSheet.create({
   digits: { fontSize: 28, letterSpacing: 6, marginBottom: 6 },
   error: { height: 18, color: '#a33' },
   note: { color: '#666', marginVertical: 4 },
+  diag: { color: '#999', fontSize: 11, marginTop: 10, textAlign: 'center' },
   section: { fontSize: 15, fontWeight: '600', marginTop: 18 },
   pad: { flexDirection: 'row', flexWrap: 'wrap', width: 240, justifyContent: 'center', marginTop: 8 },
   key: { width: 80, height: 56, alignItems: 'center', justifyContent: 'center' },

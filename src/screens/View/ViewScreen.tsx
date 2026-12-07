@@ -212,6 +212,7 @@ const ViewScreen = ({ route, navigation }) => {
   const [pushPage, setPushPage] = React.useState<{ origin: string; db: string } | null>(null);
   const [pushMuted, setPushMuted] = React.useState<boolean | null>(null);
   const [pushBusy, setPushBusy] = React.useState(false);
+  const [pushInfo, setPushInfo] = React.useState('');
   const pushMuteReq = React.useRef(0);
   const applyPushMute = React.useCallback(async (page, mode: '1' | '0' | 'get') => {
     const req = ++pushMuteReq.current;
@@ -224,6 +225,7 @@ const ViewScreen = ({ route, navigation }) => {
   useEffect(() => {
     if (!setupOpen) return;
     const page = push.pushEnabled() ? push.dbPageOf(loadedUrlRef.current) : null;
+    setPushInfo(push.pushDiag());
     setPushPage(page);
     setPushMuted(null);
     if (page) applyPushMute(page, 'get');
@@ -596,9 +598,9 @@ const ViewScreen = ({ route, navigation }) => {
       {refreshing && !HAS_NATIVE_PULL_TO_REFRESH && (
         <ActivityIndicator style={styles.spinner} size="small" />
       )}
-      <View style={styles.stampBox}>
+      <View style={[styles.stampBox, { bottom: insets.bottom + 2 }]}>
         {/* долгое нажатие на штамп — вход в настройки быстрого входа (#12) */}
-        <Text onLongPress={() => setSetupOpen(true)} style={styles.stamp}>
+        <Text onLongPress={() => setSetupOpen(true)} style={styles.stamp} suppressHighlighting>
           {buildStamp()}
         </Text>
       </View>
@@ -633,6 +635,7 @@ const ViewScreen = ({ route, navigation }) => {
         pushDb={pushPage ? pushPage.db : null}
         pushMuted={pushMuted}
         pushBusy={pushBusy}
+        pushInfo={pushInfo}
         onPushMute={(m) => { if (pushPage) applyPushMute(pushPage, m === null ? 'get' : m ? '1' : '0'); }}
       />
     </View>
@@ -652,13 +655,16 @@ const styles = StyleSheet.create({
     elevation: 9,
     backgroundColor: '#fff',
   },
+  // bottom — над системной панелью (insets.bottom, ставится в разметке): при targetSdk 36
+  // окно всегда edge-to-edge, и штамп у самого края уходил под жесты навигации (gm #38).
   stampBox: {
     position: 'absolute',
-    right: 10,
-    bottom: 2,
+    right: 4,
   },
-  // «Почти прозрачные цифры» — водяной знак, не мешает контенту страницы.
+  // «Почти прозрачные цифры» — водяной знак, не мешает контенту страницы; padding —
+  // зона долгого нажатия больше самих цифр.
   stamp: {
+    padding: 6,
     fontSize: 10,
     color: 'rgba(127,127,127,0.28)',
   },

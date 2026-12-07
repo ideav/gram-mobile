@@ -21,6 +21,7 @@ const resetMessaging = () => {
 beforeEach(async () => {
   resetMessaging();
   NativeModules.GramNative = { push: true };
+  push.resetDiag();
   await AsyncStorage.clear();
 });
 afterAll(() => {
@@ -320,5 +321,41 @@ describe('createRegistrar — когда регистрировать', () => {
     await r.onPage('https://ideav.ru/crm2', null, cur(null));
     await r.onPage('https://evil.com/shop', 'tok', cur('tok'));
     expect(calls.map((c) => c[1])).toEqual(['shop', 'crm2']);
+  });
+});
+
+describe('pushDiag — диагностика для листа настроек (gm #38)', () => {
+  test('сборка без пушей — так и пишет', () => {
+    NativeModules.GramNative = { push: false };
+    expect(push.pushDiag()).toMatch(/сборка без пушей/);
+    delete NativeModules.GramNative;
+    expect(push.pushDiag()).toMatch(/сборка без пушей \(GramNative.push = undefined\)/);
+  });
+
+  test('getToken упал — текст ошибки в диагностике', async () => {
+    state.tokenError = new Error('SERVICE_NOT_AVAILABLE');
+    await push.initializePush(() => {}, () => {});
+    expect(push.pushDiag()).toMatch(/токен — ошибка: SERVICE_NOT_AVAILABLE/);
+  });
+
+  test('токен получен — хвост токена', async () => {
+    state.token = 'abcdef-123456';
+    await push.initializePush(() => {}, () => {});
+    expect(push.pushDiag()).toMatch(/токен — получен …123456/);
+  });
+
+  test('регистрация: причина неуспеха и успех', async () => {
+    await register([{ status: 401, body: {} }]);
+    expect(push.pushDiag()).toMatch(/регистрация — db1: xsrf HTTP 401/);
+    await register([new Error('Network request failed')]);
+    expect(push.pushDiag()).toMatch(/db1: ошибка: Network request failed/);
+    await register([{ status: 200, body: { _xsrf: 'X1' } }, { status: 200, body: { ok: true } }]);
+    expect(push.pushDiag()).toMatch(/регистрация — db1: ok/);
+  });
+
+  test('отзыв не перетирает диагностику регистрации', async () => {
+    await register([{ status: 200, body: { _xsrf: 'X1' } }, { status: 200, body: { ok: true } }]);
+    await register([{ status: 500, body: {} }], { revoke: true });
+    expect(push.pushDiag()).toMatch(/db1: ok/);
   });
 });

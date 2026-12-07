@@ -22,6 +22,27 @@ const MAX_PAIRS = 50;
 
 export type Pair = { origin: string; db: string; token: string };
 
+// Диагностика (gm #38): что случилось на каждом шаге — для листа настроек. Без неё
+// «пуш не пришёл» с телефона не отличить: ошибки шагов глотаются, а до сервера при
+// отсутствии токена не доходит ни один запрос.
+const diag = { permission: 'не проверялось', token: 'не запрашивался', register: 'не было' };
+
+function errText(e: unknown): string {
+  const m = e && (e as any).message ? String((e as any).message) : String(e);
+  return m.slice(0, 120);
+}
+
+export function pushDiag(): string {
+  if (!pushEnabled()) return 'Пуши: сборка без пушей (GramNative.push = ' + String(NativeModules.GramNative && NativeModules.GramNative.push) + ')';
+  return 'Пуши: разрешение — ' + diag.permission + '; токен — ' + diag.token + '; регистрация — ' + diag.register;
+}
+
+export function resetDiag(): void {
+  diag.permission = 'не проверялось';
+  diag.token = 'не запрашивался';
+  diag.register = 'не было';
+}
+
 export function pushEnabled(): boolean {
   const g = NativeModules.GramNative;
   return !!(g && g.push === true);
@@ -58,14 +79,15 @@ type FetchFn = (url: string, init?: any) => Promise<any>;
 // иначе null (чужой хост, не база, нет сети, редирект на вход).
 async function postPushToken(
   origin: string, db: string, fields: Record<string, string>, fetchFn: FetchFn,
+  note: (s: string) => void = () => {},
 ): Promise<any | null> {
-  if (!dbPageOf(origin + '/' + db)) return null;
+  if (!dbPageOf(origin + '/' + db)) { note('не страница базы'); return null; }
   const base = origin + '/' + db + '/';
   try {
     const x = await fetchFn(base + 'xsrf?JSON', { credentials: 'include' });
-    if (!x || x.status !== 200) return null;
+    if (!x || x.status !== 200) { note('xsrf HTTP ' + (x && x.status)); return null; }
     const xj: any = await x.json();
-    if (!xj || typeof xj._xsrf !== 'string' || !xj._xsrf) return null;
+    if (!xj || typeof xj._xsrf !== 'string' || !xj._xsrf) { note('xsrf без _xsrf (не выполнен вход?)'); return null; }
     const body = Object.keys(fields).reduce(
       (acc, k) => acc + '&' + k + '=' + encodeURIComponent(fields[k]),
       '_xsrf=' + encodeURIComponent(xj._xsrf));
@@ -73,10 +95,13 @@ async function postPushToken(
       method: 'POST', credentials: 'include', body,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
-    if (!r || r.status !== 200) return null;
+    if (!r || r.status !== 200) { note('_push_token HTTP ' + (r && r.status)); return null; }
     const j: any = await r.json();
-    return j && j.ok === true ? j : null;
-  } catch {
+    if (j && j.ok === true) { note('ok'); return j; }
+    note('_push_token ответ без ok');
+    return null;
+  } catch (e) {
+    note('ошибка: ' + errText(e));
     return null;
   }
 }
@@ -87,7 +112,10 @@ export async function registerToken(
 ): Promise<boolean> {
   if (!token) return false;
   const fields: Record<string, string> = revoke ? { token, revoke: '1' } : { token, platform };
-  return (await postPushToken(origin, db, fields, fetchFn)) !== null;
+  const note = revoke ? undefined : (r: string) => {
+    diag.register = db + ': ' + r + ' (' + new Date().toTimeString().slice(0, 8) + ')';
+  };
+  return (await postPushToken(origin, db, fields, fetchFn, note)) !== null;
 }
 
 // «Не слать пуши» из базы (#13, сервер — crm#5797): настройка на пару (база, логин), токен
@@ -238,11 +266,21 @@ export async function initializePush(
   await step(async () => open(await messaging().getInitialNotification()));
   await step(() => messaging().onMessage(async (n) => showForeground(n, onOpenUrl)));
   await step(() => messaging().onTokenRefresh((t) => { if (t) onToken(t); }));
-  await step(requestOnceIfNeverAsked);
   await step(async () => {
-    const t = await messaging().getToken();
-    if (t) onToken(t);
+    const granted = await requestOnceIfNeverAsked();
+    diag.permission = granted ? 'есть' : 'нет';
+    if (Platform.OS === 'android' && Number(Platform.Version) >= 33) {
+      diag.permission = (await PermissionsAndroid.check(PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS)) ? 'есть' : 'нет';
+    }
   });
+  diag.token = 'запрашивается';
+  try {
+    const t = await messaging().getToken();
+    diag.token = t ? 'получен …' + t.slice(-6) : 'пустой';
+    if (t) onToken(t);
+  } catch (e) {
+    diag.token = 'ошибка: ' + errText(e);
+  }
   return () => unsubs.forEach((u) => { try { u(); } catch { /* отписка */ } });
 }
 
