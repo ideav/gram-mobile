@@ -52,29 +52,52 @@ export function dbPageOf(url: unknown): { origin: string; db: string } | null {
 // Android сеть React Native и WebView делят CookieManager). Только хост приложения и
 // путь базы (dbPageOf). Успех — только {"ok":true}: редирект на вход отдаёт HTML, его
 // JSON не разбирается — неуспех.
-export async function registerToken(
-  origin: string, db: string, token: string, platform: string, revoke = false,
-  fetchFn: (url: string, init?: any) => Promise<any> = fetch,
-): Promise<boolean> {
-  if (!dbPageOf(origin + '/' + db) || !token) return false;
+type FetchFn = (url: string, init?: any) => Promise<any>;
+
+// POST /<db>/_push_token с xsrf сессии. Ответ сервера — только {"ok":true,…} со статусом 200,
+// иначе null (чужой хост, не база, нет сети, редирект на вход).
+async function postPushToken(
+  origin: string, db: string, fields: Record<string, string>, fetchFn: FetchFn,
+): Promise<any | null> {
+  if (!dbPageOf(origin + '/' + db)) return null;
   const base = origin + '/' + db + '/';
   try {
     const x = await fetchFn(base + 'xsrf?JSON', { credentials: 'include' });
-    if (!x || x.status !== 200) return false;
+    if (!x || x.status !== 200) return null;
     const xj: any = await x.json();
-    if (!xj || typeof xj._xsrf !== 'string' || !xj._xsrf) return false;
-    const body = '_xsrf=' + encodeURIComponent(xj._xsrf) + '&token=' + encodeURIComponent(token)
-      + (revoke ? '&revoke=1' : '&platform=' + encodeURIComponent(platform));
+    if (!xj || typeof xj._xsrf !== 'string' || !xj._xsrf) return null;
+    const body = Object.keys(fields).reduce(
+      (acc, k) => acc + '&' + k + '=' + encodeURIComponent(fields[k]),
+      '_xsrf=' + encodeURIComponent(xj._xsrf));
     const r = await fetchFn(base + '_push_token?JSON', {
       method: 'POST', credentials: 'include', body,
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     });
-    if (!r || r.status !== 200) return false;
+    if (!r || r.status !== 200) return null;
     const j: any = await r.json();
-    return !!(j && j.ok === true);
+    return j && j.ok === true ? j : null;
   } catch {
-    return false;
+    return null;
   }
+}
+
+export async function registerToken(
+  origin: string, db: string, token: string, platform: string, revoke = false,
+  fetchFn: FetchFn = fetch,
+): Promise<boolean> {
+  if (!token) return false;
+  const fields: Record<string, string> = revoke ? { token, revoke: '1' } : { token, platform };
+  return (await postPushToken(origin, db, fields, fetchFn)) !== null;
+}
+
+// «Не слать пуши» из базы (#13, сервер — crm#5797): настройка на пару (база, логин), токен
+// не нужен. mode: '1' — отключить, '0' — включить, 'get' — узнать. Возвращает, отключены ли
+// пуши, или null, если сервер не ответил.
+export async function pushMute(
+  origin: string, db: string, mode: '1' | '0' | 'get', fetchFn: FetchFn = fetch,
+): Promise<boolean | null> {
+  const j = await postPushToken(origin, db, { mute: mode }, fetchFn);
+  return j && typeof j.mute === 'boolean' ? j.mute : null;
 }
 
 function validPair(v: any): v is Pair {
