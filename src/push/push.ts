@@ -116,7 +116,10 @@ export async function registerToken(
   fetchFn: FetchFn = fetch,
 ): Promise<boolean> {
   if (!token) return false;
-  const fields: Record<string, string> = revoke ? { token, revoke: '1' } : { token, platform };
+  // Поле fcm_token, не token: POST token ядро берёт как токен сессии, и запрос получал
+  // 401, не дойдя до регистрации (gm #38, crm#5969).
+  const fields: Record<string, string> = revoke
+    ? { fcm_token: token, revoke: '1' } : { fcm_token: token, platform };
   const note = revoke ? undefined : (r: string) => {
     diag.register = db + ': ' + r + ' (' + new Date().toTimeString().slice(0, 8) + ')';
   };

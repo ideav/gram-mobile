@@ -92,7 +92,9 @@ describe('registerToken — регистрация из нативного ко�
     expect(requests.map((r) => r.url)).toEqual(['https://ideav.ru/db1/xsrf?JSON', 'https://ideav.ru/db1/_push_token?JSON']);
     expect(requests[1].init.method).toBe('POST');
     expect(requests.every((r) => r.init.credentials === 'include')).toBe(true);
-    expect([form.get('_xsrf'), form.get('token'), form.get('platform'), form.get('revoke')]).toEqual(['X1', 'tok-123', 'android', null]);
+    expect([form.get('_xsrf'), form.get('fcm_token'), form.get('platform'), form.get('revoke')]).toEqual(['X1', 'tok-123', 'android', null]);
+    // POST token ядро принимает за токен сессии — поле с таким именем слать нельзя (gm #38)
+    expect(form.has('token')).toBe(false);
   });
 
   test('revoke: форма с revoke=1 без platform', async () => {
@@ -101,7 +103,7 @@ describe('registerToken — регистрация из нативного ко�
       { status: 200, body: { ok: true } },
     ], { revoke: true });
     expect(ok).toBe(true);
-    expect([form.get('revoke'), form.get('platform')]).toEqual(['1', null]);
+    expect([form.get('revoke'), form.get('platform'), form.get('fcm_token'), form.has('token')]).toEqual(['1', null, 'tok-123', false]);
   });
 
   test.each([
@@ -156,7 +158,7 @@ describe('pushMute — «не слать пуши» из базы', () => {
     expect(res).toBe(muted);
     expect(requests[1].url).toBe('https://ideav.ru/db1/_push_token?JSON');
     expect(requests[1].init.method).toBe('POST');
-    expect([form.get('_xsrf'), form.get('mute'), form.get('token')]).toEqual(['X1', mode, null]);
+    expect([form.get('_xsrf'), form.get('mute'), form.get('fcm_token')]).toEqual(['X1', mode, null]);
   });
 
   test('нет ответа сервера, вход, ошибка, ответ без mute — null', async () => {
