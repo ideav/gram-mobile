@@ -28,6 +28,7 @@ import * as drafts from "../../offline/drafts";
 import * as offlineBatch from "../../offline/batch";
 import * as offlineScripts from "../../offline/scripts";
 import OfflineScreen from "../../offline/OfflineScreen";
+import { navigateStep } from "./navigate";
 
 // Нативный мост (issue #23): распознавание речи для страниц — только Android, где
 // WebView не даёт странице Web Speech API. Модуль — android/.../GramNativeModule.kt.
@@ -123,10 +124,29 @@ const ViewScreen = ({ route, navigation }) => {
   // null = стартовый адрес ещё не выбран (диплинк / lastUrl / APP_LINK): WebView
   // до этого не рендерится — с пустым source он уходит на about:blank (гм #34).
   const [currentUrl, setCurrentUrl] = React.useState<{ uri: string } | null>(null);
+  // Адрес, на котором страница сейчас (onNavigationStateChange). В source не идёт —
+  // см. navigate.ts: иначе одностраничный фронт перезагружается по кругу.
+  const [pageUrl, setPageUrl] = React.useState<string | null>(null);
+  const sourceRef = React.useRef<{ uri: string } | null>(null);
+  const pageUrlRef = React.useRef<string | null>(null);
   const [canGoBack, setCanGoBack] = React.useState(false);
   const [refreshing, setRefreshing] = React.useState(false);
   const insets = useSafeAreaInsets();
   const webViewRef = React.useRef(null);
+
+  // Переход по команде приложения: единственное место, где меняется source.
+  // force: уже на этой странице — перезагрузить (выход: cookies стёрты).
+  const goTo = React.useCallback((url: string, force = false) => {
+    const step = navigateStep(sourceRef.current, pageUrlRef.current, url);
+    if (step.kind === 'source') {
+      sourceRef.current = step.source;
+      setCurrentUrl(step.source);
+    } else if (step.kind === 'jump') {
+      webViewRef.current?.injectJavaScript(step.script);
+    } else if (force) {
+      webViewRef.current?.reload();
+    }
+  }, []);
 
   // Быстрый вход (#12): PIN + биометрия, блокировка после порога в фоне.
   const [pinOn, setPinOn] = React.useState(false);
@@ -312,7 +332,7 @@ const ViewScreen = ({ route, navigation }) => {
   const attemptOffline = React.useCallback((failedUrl?: string) => {
     setRefreshing(false);
     if (offlineRef.current) return;
-    const target = failedUrl || currentUrl?.uri || '';
+    const target = failedUrl || pageUrl || currentUrl?.uri || '';
     if (!target || isLoginUrl(target)) return;
     const page = push.dbPageOf(target);
     if (!page) return;
@@ -323,7 +343,7 @@ const ViewScreen = ({ route, navigation }) => {
       setFlushNote(null);
       drafts.listDrafts(page.origin, page.db).then(setQueue);
     });
-  }, [currentUrl?.uri]);
+  }, [pageUrl, currentUrl?.uri]);
 
   const retryOnline = React.useCallback(() => {
     closeOffline();
@@ -339,8 +359,8 @@ const ViewScreen = ({ route, navigation }) => {
 
   const openOnline = React.useCallback((url: string) => {
     closeOffline();
-    setCurrentUrl({ uri: url });
-  }, [closeOffline]);
+    goTo(url);
+  }, [closeOffline, goTo]);
 
   // Черновики на offline-экране: новая запись и правка главного значения — в
   // очередь ( draft порядок = порядок применения), удалить черновик — из очереди.
@@ -364,7 +384,7 @@ const ViewScreen = ({ route, navigation }) => {
     let alive = true;
     (async () => {
       const c = await push.initializePush(
-        (url) => setCurrentUrl({ uri: url }),
+        (url) => goTo(url),
         (token) => { pushTokenRef.current = token; registerPush(); },
       );
       if (alive) cleanup = c; else c();
@@ -410,19 +430,18 @@ const ViewScreen = ({ route, navigation }) => {
     await pinStorage.clearPin();
     setPinOn(false);
     unlock();
-    setCurrentUrl({ uri: APP_LINK });
-    webViewRef.current?.reload();
+    goTo(APP_LINK, true);
     // новый токен — в фоне: сеть не держит экран PIN; его зарегистрирует следующий вход
     push.dropToken().then((fresh) => { if (fresh) pushTokenRef.current = fresh; });
-  }, [unlock]);
+  }, [unlock, goTo]);
 
   useEffect(() => {
     if (initialUrl) {
-      setCurrentUrl({ uri: initialUrl });
+      goTo(initialUrl);
     } else {
       AsyncStorage.getItem('lastUrl').then(lastUrl => {
-        setCurrentUrl(isWebUrl(lastUrl) ? { uri: lastUrl } : source);
-      }, () => setCurrentUrl(source))
+        goTo(isWebUrl(lastUrl) ? lastUrl : source.uri);
+      }, () => goTo(source.uri))
     }
   }, [route]);
 
@@ -518,12 +537,20 @@ const ViewScreen = ({ route, navigation }) => {
         // about:blank / data: и пр. не становятся source и не запоминаются:
         // запоздалое событие такой навигации перебивало стартовую страницу (гм #34)
         if (!isWebUrl(e.url)) return;
-        setCurrentUrl({ uri: e.url });
+        pageUrlRef.current = e.url;
+        setPageUrl(e.url);
         // сессия сервера истекла — страница входа; замок снимаем, нужен полный вход (#12)
         if (lockedRef.current && isLoginUrl(e.url)) unlock();
         // страница входа — дальше может войти другой пользователь: регистрацию повторить;
         // список пар остаётся — по нему «Забыли код?» отзывает регистрации
         if (isLoginUrl(e.url)) pushRegistrarRef.current.reset();
+        // Одностраничный фронт (ai.ideav.online) после входа уходит на страницу базы без
+        // перезагрузки — onLoadEnd не будет; регистрацию пробуем и здесь (повторы отсекает
+        // сам регистратор: пара уже зарегистрирована / пауза после неудачи).
+        if (!e.loading && !isLoginUrl(e.url)) {
+          loadedUrlRef.current = e.url;
+          registerPush();
+        }
         await AsyncStorage.setItem('lastUrl', e.url);
       }}
       injectedJavaScriptBeforeContentLoaded={INIT_JS}
